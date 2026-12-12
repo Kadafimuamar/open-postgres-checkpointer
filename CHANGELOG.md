@@ -11,6 +11,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `docs/adoption.md` notes the saver's exposure to upstream's beta delta-history API and the
   `langgraph-checkpoint` upper bound, what guards against drift, and what is still undecided.
 
+### Fixed
+
+- `aimport_thread` / `import_thread` with an empty bundle now raises `ValueError` when the
+  destination thread already has rows, as documented. It returned the destination ID without
+  checking it.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
