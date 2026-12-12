@@ -11,6 +11,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `docs/adoption.md` notes the saver's exposure to upstream's beta delta-history API and the
   `langgraph-checkpoint` upper bound, what guards against drift, and what is still undecided.
 
+### Changed
+
+- The saver is now tested through PgBouncer 1.26.1 in transaction mode, with the null pool and
+  `prepare_threshold=None` that `docs/adoption.md` recommends and with `from_conn_string`'s
+  prepared statements; "Behind a connection pooler" states what is tested and what is not.
+
 ### Fixed
 
 - `aimport_thread` / `import_thread` with an empty bundle now raises `ValueError` when the
