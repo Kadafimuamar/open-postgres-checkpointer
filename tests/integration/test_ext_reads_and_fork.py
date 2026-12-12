@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -14,7 +15,9 @@ from open_postgres_checkpointer import (
     AsyncOpenPostgresCheckpointer,
     CheckpointerError,
     OpenPostgresCheckpointer,
+    ThreadConflictError,
 )
+from open_postgres_checkpointer.aio import HEAD_TOKEN_KEY
 from open_postgres_checkpointer.ext import (
     aexport_thread,
     afork_thread,
@@ -106,6 +109,29 @@ async def test_aget_latest_tuples_reads_non_root_namespace(
 
     assert list(got) == ["t1"]
     assert got["t1"].checkpoint["channel_values"] == {"x": 2}
+    assert HEAD_TOKEN_KEY not in got["t1"].config.get("configurable", {})
+
+
+async def test_aget_latest_tuples_root_tokens_carry_a_claim_that_fences_aput_writes(
+    saver: AsyncOpenPostgresCheckpointer,
+) -> None:
+    await put_values(saver, "t1", "01", {"n": 1})
+    await put_values(saver, "t2", "01", {"n": 2})
+
+    read_a = await aget_latest_tuples(saver, ["t1", "t2"])
+    read_b = await aget_latest_tuples(saver, ["t1"])
+
+    tokens = {
+        tid: json.loads(t.config.get("configurable", {})[HEAD_TOKEN_KEY])
+        for tid, t in read_a.items()
+    }
+    assert [len(tok) for tok in tokens.values()] == [4, 4]
+    # each thread in one page gets its own read id
+    assert tokens["t1"][3] != tokens["t2"][3]
+    # as with two aget_tuple reads (ADR-0047), the first read's claim fences the second
+    await saver.aput_writes(read_a["t1"].config, [("m", "a")], "task-a")
+    with pytest.raises(ThreadConflictError):
+        await saver.aput_writes(read_b["t1"].config, [("m", "b")], "task-b")
 
 
 @pytest.mark.parametrize(
@@ -640,7 +666,10 @@ async def test_get_latest_tuples_sync_parity(db: str) -> None:
             await aget_latest_tuples(async_saver, ["t1", "t2"], checkpoint_ns=sub_ns),
         ]
 
-    assert got == want
+    # every read mints its own claim id (ADR-0047), so compare without the token
+    assert [{k: without_token(v) for k, v in g.items()} for g in got] == [
+        {k: without_token(v) for k, v in w.items()} for w in want
+    ]
     assert [list(g) for g in got] == [["t2", "t1"], ["t1"]]
 
 

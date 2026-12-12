@@ -462,8 +462,6 @@ async def aimport_thread(
         + "row key; import_thread wrote nothing"
     )
     expected_rows = len(bundle.checkpoints) + len(bundle.blobs) + len(bundle.writes)
-    if expected_rows == 0:
-        return dest
 
     async with saver._connection() as conn:  # pyright: ignore[reportPrivateUsage]
         try:
@@ -474,6 +472,8 @@ async def aimport_thread(
                 if existing > 0:
                     msg = f"thread {dest!r} already exists; import_thread wrote nothing"
                     raise ValueError(msg)
+                if expected_rows == 0:
+                    return dest  # before IMPORT_HEAD_SQL, which would add a head row
 
                 if bundle.checkpoints:
                     await cur.execute(

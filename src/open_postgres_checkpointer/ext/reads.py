@@ -60,7 +60,7 @@ async def aget_latest_tuples(
     # Not the saver's single codec thread: decoding many threads would hold up every
     # concurrent put and read; unprimed, _load_page touches no saver state.
     tuples, _ = await asyncio.to_thread(
-        lambda: saver._load_page(rows)  # pyright: ignore[reportPrivateUsage]
+        lambda: saver._load_page(rows, mint_claim=True)  # pyright: ignore[reportPrivateUsage]
     )
     by_thread = {t.config.get("configurable", {})["thread_id"]: t for t in tuples}
     return {tid: by_thread[tid] for tid in unique if tid in by_thread}
