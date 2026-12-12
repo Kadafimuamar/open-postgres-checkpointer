@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `ext.aexport_thread` and `ext.aget_latest_tuples` decode on a worker thread instead of the
+  saver's codec thread, so a large export or batch read no longer holds up concurrent `aput` and
+  `aget_tuple` calls (#42).
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

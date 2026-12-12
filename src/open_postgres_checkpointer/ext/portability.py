@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import gzip
@@ -269,7 +270,7 @@ def _build_export(
     blob_rows: Sequence[DictRow],
     write_rows: Sequence[DictRow],
 ) -> ThreadExport:
-    """Decode all `opc:*` blobs and writes into plain upstream bytes on the codec thread."""
+    """Decode all `opc:*` blobs and writes into plain upstream bytes, off the event loop."""
     stored_map: dict[_patch.Key, _patch.Encoded] = {}
     for row in blob_rows:
         if row["blob"] is not None:
@@ -356,8 +357,9 @@ async def aexport_thread(
     """Export one thread as a portable, plain-format [`ThreadExport`][open_postgres_checkpointer.ext.ThreadExport].
 
     Reads one `REPEATABLE READ` snapshot of `thread_id` and resolves all `opc:*` patches,
-    compressed blobs, and compressed pending writes back to plain serde bytes on the codec
-    thread (never deserializing user Python objects, so no serde allowlist is required).
+    compressed blobs, and compressed pending writes back to plain serde bytes on a worker
+    thread, not the saver's codec thread, so concurrent puts are not held up (never
+    deserializing user Python objects, so no serde allowlist is required).
     Returns `None` when `thread_id` has no rows in `checkpoints`, `checkpoint_blobs`, or
     `checkpoint_writes`.
     """
@@ -377,7 +379,9 @@ async def aexport_thread(
         write_rows = await cur.fetchall()
     if not (cp_rows or blob_rows or write_rows):
         return None
-    return await saver._on_codec_thread(  # pyright: ignore[reportPrivateUsage]
+    # Not the saver's single codec thread: a whole thread's decode would hold up every
+    # concurrent put and read.
+    return await asyncio.to_thread(
         lambda: _build_export(tid, cp_rows, blob_rows, write_rows)
     )
 

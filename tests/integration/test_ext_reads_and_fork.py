@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import threading
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
@@ -15,12 +16,14 @@ from open_postgres_checkpointer import (
     OpenPostgresCheckpointer,
 )
 from open_postgres_checkpointer.ext import (
+    aexport_thread,
     afork_thread,
     aget_channel_values,
     aget_latest_tuples,
     fork_thread,
     get_channel_values,
     get_latest_tuples,
+    portability,
 )
 from open_postgres_checkpointer.rehydrate import rehydrate
 
@@ -38,6 +41,9 @@ from ._lifecycle import (
     run_turns,
 )
 from .conftest import _Chat, _chat_graph, _DeltaChat, _subgraph_graph, without_token
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
 
 pytestmark = pytest.mark.integration
 
@@ -100,6 +106,50 @@ async def test_aget_latest_tuples_reads_non_root_namespace(
 
     assert list(got) == ["t1"]
     assert got["t1"].checkpoint["channel_values"] == {"x": 2}
+
+
+@pytest.mark.parametrize(
+    ("owner", "name", "read", "arg"),
+    [
+        pytest.param(
+            portability, "_build_export", aexport_thread, "bulk", id="aexport_thread"
+        ),
+        pytest.param(
+            AsyncOpenPostgresCheckpointer,
+            "_load_page",
+            aget_latest_tuples,
+            ["bulk"],
+            id="aget_latest_tuples",
+        ),
+    ],
+)
+async def test_a_put_is_not_held_behind_a_bulk_ext_decode(
+    saver: AsyncOpenPostgresCheckpointer,
+    monkeypatch: pytest.MonkeyPatch,
+    owner: object,
+    name: str,
+    read: Callable[[AsyncOpenPostgresCheckpointer, Any], Coroutine[Any, Any, object]],
+    arg: Any,
+) -> None:
+    await put_values(saver, "bulk", "01", {"big": ["a" * 2048]})
+    decoding = threading.Event()
+    release = threading.Event()
+    decode = getattr(owner, name)
+
+    def parked_decode(*args: Any, **kwargs: Any) -> Any:
+        decoding.set()
+        release.wait(30)
+        return decode(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, parked_decode)
+    bulk = asyncio.create_task(read(saver, arg))
+    try:
+        assert await asyncio.to_thread(decoding.wait, 30)
+        # On the codec thread this put's serialize step would wait for the parked decode.
+        await asyncio.wait_for(put_values(saver, "other", "01", {"big": ["b"]}), 10)
+    finally:
+        release.set()
+    assert await bulk
 
 
 # ── aget_channel_values ─────────────────────────────────────────────────────────────────

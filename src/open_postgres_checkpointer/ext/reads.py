@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from langgraph.checkpoint.base import get_checkpoint_id
@@ -56,7 +57,9 @@ async def aget_latest_tuples(
     )
     if not rows:
         return {}
-    tuples, _ = await saver._on_codec_thread(  # pyright: ignore[reportPrivateUsage]
+    # Not the saver's single codec thread: decoding many threads would hold up every
+    # concurrent put and read; unprimed, _load_page touches no saver state.
+    tuples, _ = await asyncio.to_thread(
         lambda: saver._load_page(rows)  # pyright: ignore[reportPrivateUsage]
     )
     by_thread = {t.config.get("configurable", {})["thread_id"]: t for t in tuples}
