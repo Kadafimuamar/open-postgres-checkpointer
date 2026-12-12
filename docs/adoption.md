@@ -166,14 +166,14 @@ refuses calls in child processes with `CheckpointerError`.
 
 ## Behaviour that differs from upstream's saver
 
-- **Two runs on one thread.** When a second run moves a thread on after a run read it, the
-  first run's next `put` raises `ThreadConflictError` and writes nothing. The saver does not
-  retry it; the application decides whether to read the thread again and re-run. Under the
-  default `durability="async"`, the refused run's nodes have all run by the time the error
-  surfaces; with `durability="sync"`, no node runs after the refused put. The fence guards root
-  `put`, not `aput_writes`: two concurrent resumes that each stop at another interrupt without
-  writing a checkpoint are not refused and can overwrite each other's pending writes — serialize
-  resumes per `thread_id` in the application if your graph has sequential interrupts.
+- **Two runs on one thread.** When a second run claims or moves a thread on after a run read it,
+  the first run's next root `put` or `aput_writes` raises `ThreadConflictError` and writes nothing
+  ([ADR-0047](adr/0047-fence-aput-writes.md)). The saver does not retry it; the application
+  decides whether to read the thread again and re-run. Under the default `durability="async"`,
+  the refused run's nodes have all run by the time the error surfaces; with `durability="sync"`,
+  no node runs after a refused put. Because the fence is optimistic, applications whose interrupt
+  nodes have side effects should still serialize resumes per `thread_id` above the checkpointer if
+  they need to avoid executing the losing node before its write is refused.
 - **Expiry.** The saver starts no background task. Call `asweep_expired(idle_for)` (or
   `sweep_expired` on the sync saver) on a schedule: it deletes whole threads no put of ours
   touched for `idle_for`, on the database's clock. Make `idle_for` longer than your longest run;

@@ -48,7 +48,7 @@ from ._lifecycle import (
     read_back,
     run_turns,
 )
-from .conftest import _subgraph_graph, counted_saver
+from .conftest import _subgraph_graph, counted_saver, without_token
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -227,7 +227,9 @@ async def test_a_pre_v4_heads_pending_sends_survive_keep_latest(
 
         await ours.aprune(["pregel-tasks-01"])
 
-        assert await ours.aget_tuple(config("pregel-tasks-01")) == before
+        after = await ours.aget_tuple(config("pregel-tasks-01"))
+        assert after is not None
+        assert without_token(after) == without_token(before)
         assert len([t async for t in ours.alist(config("pregel-tasks-01"))]) == 2
 
 

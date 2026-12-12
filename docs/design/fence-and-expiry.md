@@ -181,18 +181,16 @@ exists, so admitting none means the row is gone. Test:
 3. **Puts without a token** (by design, U7).
 4. **Subgraph namespaces.** Not fenced; a race is caught at the root namespace's next put.
 5. **Double execution.** The fence picks the winner; it does not stop the loser's nodes (U5).
-6. **Concurrent resumes that both stop at an interrupt (`aput_writes`).** The fence checks root
-   `put`, not `aput_writes`. Two concurrent `Command(resume=...)` runs from an interrupted
-   checkpoint share the same read token and write `__resume__` / `__interrupt__` rows directly onto
-   that checkpoint via `UPSERT_WRITES_SQL`; if both stop at a subsequent interrupt without calling
-   `aput`, neither raises `ThreadConflictError` and the second overwrites the first's pending
-   writes. Because LangGraph reuses one read token across all `aput_writes` of a run (U1, including
-   parallel `Send` tasks), skips the upfront `__resume__` write on dict-form
-   `Command(resume={id: val})`, and can issue `aput_writes` before `aput` (U6), fencing
-   `aput_writes` cannot reuse the `PUT_SQL` token rule without per-run ownership or run leases
-   ([ADR-0039](../adr/0039-out-of-scope.md)). Applications with multi-interrupt graphs should
-   serialize resumes per `thread_id` above the checkpointer. Whether to fence `aput_writes` is
-   tracked in [issue #36](https://github.com/davidallada/open-postgres-checkpointer/issues/36).
+6. **Concurrent resumes that both stop at an interrupt (`aput_writes`) — closed by [ADR-0047](../adr/0047-fence-aput-writes.md).**
+   Originally, the fence checked only root `put`, so two concurrent `Command(resume=...)` runs
+   from an interrupted checkpoint that both stopped at another interrupt without calling `aput`
+   could overwrite each other's `__resume__` / `__interrupt__` rows. [ADR-0047](../adr/0047-fence-aput-writes.md)
+   closes this for root-namespace runs via a per-read `read_id` claim (`claim_id`, `claim_seq` on
+   `opc_thread_head`, migration 9): the first `aput_writes` of a run claims the head generation,
+   subsequent writes of the same run (including parallel `Send` tasks) stay admitted, and a
+   concurrent run holding a stale token raises `ThreadConflictError`. The fence remains optimistic
+   (does not prevent double node execution before the loser's write is refused), and subgraph-only
+   interrupts (`checkpoint_ns <> ''`) remain unfenced per item 4.
 
 ### 2.5 What the loser sees
 

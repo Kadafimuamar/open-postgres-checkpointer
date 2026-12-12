@@ -102,3 +102,4 @@ record three earlier decisions that had no number. The design and its current st
 | [0044](0044-ext-module.md) | Opt-in `ext` submodule for extended operations | Accepted |
 | [0045](0045-configurable-patch-thresholds-and-calibration.md) | Configurable patch thresholds (`PatchConfig`) and corpus calibration | Accepted |
 | [0046](0046-migration-statement-timeout.md) | Clear and restore `statement_timeout` during migrations | Accepted |
+| [0047](0047-fence-aput-writes.md) | Fence `aput_writes` with a per-read claim | Accepted |
