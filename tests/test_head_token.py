@@ -38,8 +38,10 @@ def test_the_token_stays_out_of_checkpoint_metadata() -> None:
 @pytest.mark.parametrize("thread_id", ["t", "weird thread", 'q"uote'])
 def test_a_minted_token_round_trips_for_its_own_thread(thread_id: str) -> None:
     minted = _mint_head_token(thread_id, 7, "1f0-abc")
+    assert _head_token({HEAD_TOKEN_KEY: minted}, thread_id) == (7, "1f0-abc", None)
 
-    assert _head_token({HEAD_TOKEN_KEY: minted}, thread_id) == (7, "1f0-abc")
+    claimed = _mint_head_token(thread_id, 7, "1f0-abc", "read-1")
+    assert _head_token({HEAD_TOKEN_KEY: claimed}, thread_id) == (7, "1f0-abc", "read-1")
 
 
 @pytest.mark.parametrize(
@@ -57,7 +59,12 @@ def test_a_minted_token_round_trips_for_its_own_thread(thread_id: str) -> None:
         {HEAD_TOKEN_KEY: f'["t", {2**63}, "c"]'},
         {HEAD_TOKEN_KEY: f'["t", {-(2**63) - 1}, "c"]'},
         {HEAD_TOKEN_KEY: '["t", 7, null]'},
+        {HEAD_TOKEN_KEY: '["t", 7, "c", ""]'},
+        {HEAD_TOKEN_KEY: '["t", 7, "c", 123]'},
+        {HEAD_TOKEN_KEY: '["t", 7, "c", null]'},
+        {HEAD_TOKEN_KEY: '["t", 7, "c", "r", "extra"]'},
         {HEAD_TOKEN_KEY: _mint_head_token("other", 7, "c")},
+        {HEAD_TOKEN_KEY: _mint_head_token("other", 7, "c", "read-1")},
     ],
 )
 def test_a_token_that_is_not_for_this_thread_is_absent_not_an_error(

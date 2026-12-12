@@ -77,6 +77,7 @@ import asyncio
 import json
 import logging
 import random
+import uuid
 import warnings
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -156,26 +157,35 @@ DEFAULT_BASE_CACHE_BYTES: Final = _patch.DEFAULT_BASE_CACHE_BYTES
 HEAD_TOKEN_KEY: Final = "__opc_head"  # noqa: S105 -- a config key's name, not a secret
 
 
-def _mint_head_token(thread_id: str, seq: int, checkpoint_id: str) -> str:
-    """The token a read hands out: ``thread_id``, and ``seq``, the thread's head generation
-    when the read returned ``checkpoint_id``. An opaque string, so it survives JSON and
-    msgpack round trips."""
-    return json.dumps([thread_id, seq, checkpoint_id])
+def _mint_head_token(
+    thread_id: str, seq: int, checkpoint_id: str, read_id: str | None = None
+) -> str:
+    """The token a read hands out: ``thread_id``, ``seq`` (the thread's head generation
+    when the read returned ``checkpoint_id``), and optionally ``read_id`` (a per-read
+    claim id minted by ``aget_tuple`` so all ``aput_writes`` and ``aput`` calls of one run
+    share ownership, ADR-0047). An opaque string, so it survives JSON and msgpack round
+    trips."""
+    if read_id is None:
+        return json.dumps([thread_id, seq, checkpoint_id])
+    return json.dumps([thread_id, seq, checkpoint_id, read_id])
 
 
 class _HeadToken(NamedTuple):
-    """What a put's fence checks, read back from the token the read handed out."""
+    """What a put's or write's fence checks, read back from the token the read handed out."""
 
     seq: int
     """The thread's head generation at the read."""
     checkpoint_id: str
     """The checkpoint the read returned."""
+    read_id: str | None = None
+    """Per-read claim id minted by ``aget_tuple`` (None for 3-element tokens from ``alist``
+    or older replicas)."""
 
 
 def _head_token(configurable: Mapping[str, Any], thread_id: str) -> _HeadToken | None:
-    """``(seq, checkpoint_id)`` from the caller's token (see ``_mint_head_token``), or None
-    when there is none for ``thread_id``: a token from another thread or in a shape this
-    version does not know is treated as absent, never an error."""
+    """``(seq, checkpoint_id, read_id)`` from the caller's token (see ``_mint_head_token``),
+    or None when there is none for ``thread_id``: a token from another thread or in a shape
+    this version does not know is treated as absent, never an error."""
     raw = configurable.get(HEAD_TOKEN_KEY)
     if not isinstance(raw, str):
         return None
@@ -186,9 +196,15 @@ def _head_token(configurable: Mapping[str, Any], thread_id: str) -> _HeadToken |
     if not isinstance(decoded, list):
         return None
     parts = cast("list[Any]", decoded)
-    if len(parts) != 3:
+    if len(parts) == 3:
+        token_thread, seq, checkpoint_id = parts
+        read_id: Any = None
+    elif len(parts) == 4:
+        token_thread, seq, checkpoint_id, read_id = parts
+        if not isinstance(read_id, str) or not read_id:
+            return None
+    else:
         return None
-    token_thread, seq, checkpoint_id = parts
     if (
         token_thread != thread_id
         # not isinstance: JSON's true loads as a bool, which is an int
@@ -198,7 +214,7 @@ def _head_token(configurable: Mapping[str, Any], thread_id: str) -> _HeadToken |
         or not isinstance(checkpoint_id, str)
     ):
         return None
-    return _HeadToken(seq, checkpoint_id)
+    return _HeadToken(seq, checkpoint_id, read_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -729,6 +745,7 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
             # PUT_SQL once instead of splitting across int2/int4/int8/NULL variants.
             "token_seq": None if token is None else str(token.seq),
             "token_at": None if token is None else token.checkpoint_id,
+            "read_id": None if token is None else token.read_id,
             "thread_id": thread_id,
             "checkpoint_ns": checkpoint_ns,
             "channels": [v.channel for v in values],
@@ -921,13 +938,19 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
 
         A thread with no head row gets one, so a thread whose only rows are writes still
         expires ([`asweep_expired`][open_postgres_checkpointer.AsyncOpenPostgresCheckpointer.asweep_expired]);
-        an existing head row is left as it is.
+        an existing head row is left as it is for unfenced writes.
 
-        Unlike ``aput``, ``aput_writes`` is not fenced: two concurrent resumes from an
-        interrupted checkpoint that both stop at another interrupt without calling
-        ``aput`` are not refused and can overwrite each other's pending writes on that
-        checkpoint. Serialize resumes per ``thread_id`` above the checkpointer for graphs
-        with sequential interrupts.
+        Root-namespace writes carrying an ``aget_tuple`` fence token are fenced via a
+        per-read claim (ADR-0047): the first write of a run claims the thread head
+        generation, subsequent writes of the same run (including parallel ``Send`` tasks
+        and ``__interrupt__`` after ``__resume__``) stay admitted, and a concurrent run
+        holding a stale token is refused with
+        [`ThreadConflictError`][open_postgres_checkpointer.ThreadConflictError] without
+        writing anything. Subgraph writes and tokenless calls are not fenced.
+
+        Raises:
+            ThreadConflictError: another run claimed or moved the thread head since this
+                run read it; nothing was written.
         """
         if not writes:
             return
@@ -957,8 +980,13 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
 
         dumped, encoded = await self._on_codec_thread(dump)
         configurable = config.get("configurable", {})
+        thread_id: str = configurable["thread_id"]
+        token = _head_token(configurable, thread_id)
         params = {
-            "thread_id": configurable["thread_id"],
+            "token_seq": None if token is None else str(token.seq),
+            "token_at": None if token is None else token.checkpoint_id,
+            "read_id": None if token is None else token.read_id,
+            "thread_id": thread_id,
             "checkpoint_ns": configurable["checkpoint_ns"],
             "checkpoint_id": configurable["checkpoint_id"],
             "task_id": task_id,
@@ -983,10 +1011,21 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
                     "ours": any(e.typ.startswith(_patch.OUR_PREFIX) for e in encoded),
                 },
             )
-            if not rows[0]["refused"]:
+            refusal = rows[0]["refusal"]
+            if refusal != "patching_off":
                 break
             self._turn_patching_off()
             encoded = [_patch.Encoded(t, raw, None) for t, raw in dumped]
+        if refusal == "fenced":
+            head = await self._fetch(_sql.HEAD_SQL, {"thread_id": thread_id})
+            msg = (
+                f"thread {thread_id!r}: another writer claimed or moved the head since "
+                + f"this run read it; pending writes for {params['checkpoint_id']!r} "
+                + "were refused and wrote nothing (the head is now "
+                + f"{head[0]['head_id'] if head else None!r}). Read the thread again "
+                + "to run on top of the winner."
+            )
+            raise ThreadConflictError(msg)
 
     def _turn_patching_off(self) -> None:
         """Called when the database refused a put or write because `rehydrate` turned
@@ -1488,7 +1527,10 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
         try:
             tuples, primed = await self._on_codec_thread(
                 lambda: self._load_page(
-                    rows, prime_bound=prime_bound, cached_bases=cached_bases
+                    rows,
+                    prime_bound=prime_bound,
+                    cached_bases=cached_bases,
+                    mint_claim=True,
                 )
             )
         except _patch.StaleCachedBaseError:
@@ -1503,7 +1545,7 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
             if not rows:
                 return None
             tuples, primed = await self._on_codec_thread(
-                lambda: self._load_page(rows, prime_bound=prime_bound)
+                lambda: self._load_page(rows, prime_bound=prime_bound, mint_claim=True)
             )
         if not tuples:
             return None
@@ -1653,6 +1695,7 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
         *,
         prime_bound: int | None = None,
         cached_bases: Mapping[str, _patch.Base] | None = None,
+        mint_claim: bool = False,
     ) -> tuple[list[CheckpointTuple], list[tuple[_patch.ChannelKey, _patch.Base]]]:
         """Checkpoint tuples from one `_sql.select_sql` result, in the statement's order, and
         (when ``prime_bound`` is set for ``aget_tuple``) the bases to prime the cache with.
@@ -1833,10 +1876,13 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
             if checkpoint_ns == "":
                 # generation 0: the thread has no head row yet
                 seq = head_seq or 0
-                config[HEAD_TOKEN_KEY] = _mint_head_token(thread_id, seq, checkpoint_id)
+                read_id = uuid.uuid4().hex if mint_claim else None
+                config[HEAD_TOKEN_KEY] = _mint_head_token(
+                    thread_id, seq, checkpoint_id, read_id
+                )
                 if parent_config is not None and parent_id:
                     parent_config[HEAD_TOKEN_KEY] = _mint_head_token(
-                        thread_id, seq, parent_id
+                        thread_id, seq, parent_id, read_id
                     )
 
             # 5. The tuple. Its values are the checkpoint row's inline ones (primitives,

@@ -10,11 +10,12 @@ runs have read the thread.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+import operator
+from typing import TYPE_CHECKING, Annotated, Any, TypedDict
 
 import pytest
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from langgraph.types import Command
+from langgraph.types import Command, Send
 from psycopg import AsyncCursor
 
 from open_postgres_checkpointer import (
@@ -156,12 +157,15 @@ async def test_a_run_that_read_an_adopted_thread_is_refused_after_delete_thread(
     racing: Racing, db: str
 ) -> None:
     """Generation 0 cannot tell a deleted thread from one only upstream wrote; the read
-    checkpoint being gone can. The run's writes land first and re-create a row (U6)."""
+    checkpoint being gone can. A fenced write is refused immediately, and even if an
+    unfenced write re-creates a generation-0 row (U6), the put is still refused."""
     async with AsyncPostgresSaver.from_conn_string(db) as upstream:
         await upstream.aput(config("t"), id_versioned_checkpoint("01"), META, {})
     stale = await read_config(racing, "t")
     await racing.adelete_thread("t")
-    await racing.aput_writes(stale, [("m", "v")], "task-1")
+    with pytest.raises(ThreadConflictError):
+        await racing.aput_writes(stale, [("m", "v")], "task-1")
+    await racing.aput_writes(config("t", "01"), [("m", "v")], "task-1")
 
     with pytest.raises(ThreadConflictError):
         await put_checkpoint(racing, stale, "a1")
@@ -664,9 +668,211 @@ async def test_a_run_whose_writes_give_an_upstream_thread_its_head_row_first_is_
             await arrived.wait()  # the run's first put, not yet sent
         await held.reached()  # a write holds the new head row, not committed
         go.set()
-        # the put, past its snapshot, waits on that row: `opc_head_seq` is only in a put's
-        await wait_for_lock(db, marker="opc_head_seq")
+        # the put, past its snapshot, waits on that row: `moved AS` is only in PUT_SQL
+        await wait_for_lock(db, marker="moved AS")
         await held.release()
         await run
 
     assert (await head_row(db, "t") or (None,))[0] == await newest_root_id(db, "t")
+
+
+# ── fencing aput_writes (ADR-0047, issue #36) ──────────────────────────────────────────
+
+
+def _two_interrupt_graph() -> Any:
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import interrupt
+
+    def ask_twice(state: Any) -> Any:
+        first = interrupt("first?")
+        second = interrupt(f"second after {first}?")
+        return {"messages": [{"role": "assistant", "content": f"{first}+{second}"}]}
+
+    g: Any = StateGraph(_Chat)
+    g.add_node("ask", ask_twice)
+    g.add_edge(START, "ask")
+    g.add_edge("ask", END)
+    return g
+
+
+class _FanState(TypedDict):
+    items: Annotated[list[str], operator.add]
+
+
+def _parallel_send_graph() -> Any:
+    from langgraph.graph import END, START, StateGraph
+
+    def fan_out(_state: _FanState) -> list[Send]:
+        return [Send("worker", {"item": f"w{i}"}) for i in range(4)]
+
+    def worker(state: dict[str, str]) -> dict[str, list[str]]:
+        return {"items": [state["item"]]}
+
+    g: Any = StateGraph(_FanState)
+    g.add_node("worker", worker)
+    g.add_conditional_edges(START, fan_out)
+    g.add_edge("worker", END)
+    return g
+
+
+@pytest.mark.parametrize("resume_form", ["scalar", "dict"])
+async def test_two_concurrent_resumes_stopping_at_second_interrupt_one_wins(
+    racing: Racing, resume_form: str
+) -> None:
+    """Issue #36 / ADR-0047: two concurrent Command(resume=...) runs from an interrupted
+    checkpoint that both stop at a second interrupt without calling aput cannot overwrite
+    each other's pending writes; one wins, the other raises ThreadConflictError, and a
+    subsequent sequential resume from the second interrupt succeeds."""
+    app = _two_interrupt_graph().compile(checkpointer=racing)
+    await app.ainvoke(user_message("start"), config("t"))
+    state1 = await app.aget_state(config("t"))
+    assert len(state1.interrupts) == 1
+    interrupt_id = state1.interrupts[0].id
+
+    cmd_a = (
+        Command(resume="A")
+        if resume_form == "scalar"
+        else Command(resume={interrupt_id: "A"})
+    )
+    cmd_b = (
+        Command(resume="B")
+        if resume_form == "scalar"
+        else Command(resume={interrupt_id: "B"})
+    )
+
+    first: Awaitable[Any] = app.ainvoke(cmd_a, config("t"))
+    second: Awaitable[Any] = app.ainvoke(cmd_b, config("t"))
+    racing.go, racing.held = asyncio.Event(), 0
+    async with asyncio.timeout(60):
+        results = await asyncio.gather(first, second, return_exceptions=True)
+    losers = [r for r in results if isinstance(r, BaseException)]
+    assert len(losers) == 1, results
+    assert isinstance(losers[0], ThreadConflictError), results
+    winner = "B" if isinstance(results[0], BaseException) else "A"
+
+    # Winner's second interrupt is intact and uncorrupted.
+    state2 = await app.aget_state(config("t"))
+    assert len(state2.interrupts) == 1
+    assert state2.interrupts[0].value == f"second after {winner}?"
+
+    # A subsequent sequential resume reads the bumped seq and completes the run.
+    racing.go = None
+    final_cmd = (
+        Command(resume="done")
+        if resume_form == "scalar"
+        else Command(resume={state2.interrupts[0].id: "done"})
+    )
+    await app.ainvoke(final_cmd, config("t"))
+    final_state = await app.aget_state(config("t"))
+    assert final_state.interrupts == ()
+    assert final_state.values["messages"][-1].content == f"{winner}+done"
+
+
+async def test_parallel_send_tasks_of_one_run_share_the_read_claim(
+    racing: Racing,
+) -> None:
+    """All parallel Send tasks in one run carry the same read_id and must all commit."""
+    app = _parallel_send_graph().compile(checkpointer=racing)
+    await app.ainvoke({"items": ["init"]}, config("t"))
+    result = await app.ainvoke({"items": ["go"]}, config("t"))
+    assert sorted(result["items"]) == [
+        "go",
+        "init",
+        "w0",
+        "w0",
+        "w1",
+        "w1",
+        "w2",
+        "w2",
+        "w3",
+        "w3",
+    ]
+
+
+async def test_aput_writes_claim_fences_racing_writes_and_puts_and_respects_old_replica(
+    racing: Racing, db: str
+) -> None:
+    """Saver-level ADR-0047 invariants:
+    - a second read's aput_writes and aput are both refused once the first read claims;
+    - the first read's subsequent aput_writes and aput succeed;
+    - deleting the thread refuses a stale read's aput_writes without leaving orphan rows;
+    - bumping seq without updating claim_seq (rolling-deploy old replica) invalidates the claim."""
+    await put_checkpoint(racing, config("t"), "01")
+    read_a = await read_config(racing, "t")
+    read_b = await read_config(racing, "t")
+
+    await racing.aput_writes(read_a, [("__resume__", ["a"])], "t-a1")
+    # Same read's second write succeeds.
+    await racing.aput_writes(read_a, [("__interrupt__", ("i2",))], "t-a2")
+    # Concurrent read's write and put are both refused.
+    with pytest.raises(ThreadConflictError):
+        await racing.aput_writes(read_b, [("__resume__", ["b"])], "t-b1")
+    with pytest.raises(ThreadConflictError):
+        await put_checkpoint(racing, read_b, "b1")
+    # Winner's put advances the head cleanly.
+    await put_checkpoint(racing, read_a, "a1")
+    assert await root_ids(db, "t") == ["01", "a1"]
+
+    # Simulate an older replica bumping seq without updating claim_seq: read_a's claim dies.
+    await execute(
+        db,
+        "UPDATE opc_thread_head SET seq = nextval('opc_head_seq') WHERE thread_id = 't'",
+    )
+    with pytest.raises(ThreadConflictError):
+        await racing.aput_writes(continuing_config(read_a, "a1"), [("m", "x")], "t-a3")
+
+    # Deleting the thread refuses a stale read's aput_writes and leaves no head row / writes.
+    stale = await read_config(racing, "t")
+    await racing.adelete_thread("t")
+    with pytest.raises(ThreadConflictError):
+        await racing.aput_writes(stale, [("m", "orphan")], "t-orphan")
+    assert await head_row(db, "t") is None
+    assert (
+        await fetch(db, "SELECT 1 FROM checkpoint_writes WHERE thread_id = 't'") == []
+    )
+
+
+async def test_aput_writes_fenced_while_patching_is_off_retries_then_raises(
+    racing: Racing, db: str
+) -> None:
+    """Patching-off refusal retries uncompressed writes; that retry still meets the fence."""
+    await put_checkpoint(racing, config("t"), "01")
+    read_a = await read_config(racing, "t")
+    read_b = await read_config(racing, "t")
+    await racing.aput_writes(read_a, [("m", "winner")], "t-a")
+    await execute(db, "INSERT INTO opc_patching_off DEFAULT VALUES")
+
+    with pytest.raises(ThreadConflictError):
+        await racing.aput_writes(read_b, [("m", "x" * 2048)], "t-b")
+
+    assert racing._codec_state.patching_off
+    rows = await fetch(
+        db, "SELECT task_id FROM checkpoint_writes WHERE thread_id = 't'"
+    )
+    assert rows == [("t-a",)]
+
+
+async def test_time_travel_aput_writes_then_aput_stays_admitted_and_fences_sibling(
+    racing: Racing, db: str
+) -> None:
+    """A time-travel read (token_at != head_id) whose aput_writes claims the head before
+    its first aput must still admit that first aput via negative claim_seq, while still
+    refusing a second conflicting aput with the same read token and any racing reader."""
+    await put_checkpoint(racing, config("t"), "01")
+    await put_checkpoint(racing, config("t", "01"), "02")
+    travel_a = await read_config(racing, "t", "01")
+    travel_b = await read_config(racing, "t", "01")
+
+    await racing.aput_writes(travel_a, [("m", "from-a")], "t-a")
+    # Racing time-travel reader is fenced at both aput_writes and aput.
+    with pytest.raises(ThreadConflictError):
+        await racing.aput_writes(travel_b, [("m", "from-b")], "t-b")
+    with pytest.raises(ThreadConflictError):
+        await put_checkpoint(racing, travel_b, "03b")
+
+    # Winner's first aput from token_at="01" succeeds (flips claim_seq from -seq to +seq).
+    await put_checkpoint(racing, travel_a, "03a")
+    assert await root_ids(db, "t") == ["01", "02", "03a"]
+    # A duplicate conflicting put with the same read token is now refused.
+    with pytest.raises(ThreadConflictError):
+        await put_checkpoint(racing, travel_a, "03dup")

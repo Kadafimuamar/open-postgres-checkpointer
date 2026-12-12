@@ -179,6 +179,11 @@ ON CONFLICT (thread_id) DO NOTHING""",
     # migrate() drops an invalid index or the older v7 shape (via pg_get_indexdef) before
     # running this statement, keeping an already-valid v8 index intact on retry.
     ROOT_LATEST_INDEX_SQL,
+    # Version 9 (ADR-0047): per-read claim on opc_thread_head so root aput_writes is
+    # fenced against concurrent resumes without breaking parallel Send tasks or HOT updates.
+    """ALTER TABLE opc_thread_head
+    ADD COLUMN IF NOT EXISTS claim_id text,
+    ADD COLUMN IF NOT EXISTS claim_seq bigint""",
 )
 #: The newest version of ours that this saver knows. A database whose ``opc_migrations``
 #: records a higher one is refused.

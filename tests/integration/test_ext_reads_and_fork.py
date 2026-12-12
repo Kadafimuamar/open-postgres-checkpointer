@@ -37,7 +37,7 @@ from ._lifecycle import (
     read_back,
     run_turns,
 )
-from .conftest import _Chat, _chat_graph, _DeltaChat, _subgraph_graph
+from .conftest import _Chat, _chat_graph, _DeltaChat, _subgraph_graph, without_token
 
 pytestmark = pytest.mark.integration
 
@@ -78,8 +78,12 @@ async def test_aget_latest_tuples_matches_aget_tuple_and_skips_missing(
     got = await aget_latest_tuples(saver, ["t2", "missing", "t1", "t2"])
 
     assert list(got) == ["t2", "t1"]
-    assert got["t1"] == await saver.aget_tuple(config("t1"))
-    assert got["t2"] == await saver.aget_tuple(config("t2"))
+    t1 = await saver.aget_tuple(config("t1"))
+    t2 = await saver.aget_tuple(config("t2"))
+    assert t1 is not None
+    assert t2 is not None
+    assert without_token(got["t1"]) == without_token(t1)
+    assert without_token(got["t2"]) == without_token(t2)
     # Batch read does not prime the base cache (unlike aget_tuple above, which ran after).
     saver._base_cache.clear()
     await aget_latest_tuples(saver, ["t1", "t2"])

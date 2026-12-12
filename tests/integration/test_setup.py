@@ -455,7 +455,7 @@ async def test_setup_retry_keeps_already_valid_listing_index(db: str) -> None:
     )
     before_oid = await fetch(db, listing_index_oid)
     assert before_oid
-    await execute(db, "DELETE FROM opc_migrations WHERE v = 8")
+    await execute(db, "DELETE FROM opc_migrations WHERE v >= 8")
 
     async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
         await saver.setup()
@@ -657,7 +657,7 @@ async def test_setup_rebuilds_a_listing_index_an_interrupted_build_left_invalid(
             """UPDATE pg_index SET indisvalid = false
                WHERE indexrelid = 'opc_checkpoints_root_latest'::regclass"""
         )
-        await conn.execute("DELETE FROM opc_migrations WHERE v = 8")
+        await conn.execute("DELETE FROM opc_migrations WHERE v >= 8")
     async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
         await saver.setup()
 

@@ -8,6 +8,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Fence root-namespace `aput_writes` via a per-read claim (`claim_id`, `claim_seq` on
+  `opc_thread_head`, migration 9, ADR-0047), so concurrent `Command(resume=...)` runs stopping at
+  a subsequent interrupt no longer overwrite each other's pending writes (`ThreadConflictError`).
 - `asweep_expired` and `sweep_expired` accept `dry_run=True`, which locks and deletes nothing and
   returns a `SweepReport` of how many of the call's first `max_threads` idle threads a sweep would
   delete or skip.

@@ -344,11 +344,19 @@ async def ours_full(db: str) -> AsyncIterator[AsyncOpenPostgresCheckpointer]:
 
 
 class Racing(AsyncOpenPostgresCheckpointer):
-    """Once ``go`` is set to a fresh event, holds each put until two are held: a run
-    reads the thread before its first put, so both runs have read before either writes."""
+    """Once ``go`` is set to a fresh event, holds each run's first fenced write (``aput`` or
+    ``aput_writes``) until two are held: a run reads the thread before its first write, so
+    both runs have read before either writes."""
 
     go: asyncio.Event | None = None
     held = 0
+
+    async def _hold_for_race(self) -> None:
+        if self.go is not None and not self.go.is_set():
+            self.held += 1
+            if self.held == 2:
+                self.go.set()
+            await self.go.wait()
 
     async def aput(
         self,
@@ -357,12 +365,18 @@ class Racing(AsyncOpenPostgresCheckpointer):
         metadata: CheckpointMetadata,
         new_versions: ChannelVersions,
     ) -> RunnableConfig:
-        if self.go is not None and not self.go.is_set():
-            self.held += 1
-            if self.held == 2:
-                self.go.set()
-            await self.go.wait()
+        await self._hold_for_race()
         return await super().aput(config, checkpoint, metadata, new_versions)
+
+    async def aput_writes(
+        self,
+        config: RunnableConfig,
+        writes: Any,
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        await self._hold_for_race()
+        await super().aput_writes(config, writes, task_id, task_path)
 
 
 @pytest.fixture

@@ -50,18 +50,25 @@ head AS (
 #
 # The fence. A read's token is `token_seq`, the head
 # row's generation when it read (0 when it found no row; an adopted thread's backfilled row
-# is generation 0 too), and `token_at`, the checkpoint it returned. A root-namespace put
-# carrying a token is admitted by one of four arms:
+# is generation 0 too), `token_at`, the checkpoint it returned, and (from `aget_tuple`,
+# ADR-0047) `read_id`, a per-read claim id shared across all writes and puts of one run.
+# A root-namespace put carrying a token is admitted by one of four arms:
 # - retry: the head is already this checkpoint;
-# - forward: the head is the put's parent;
-# - from-the-read: the head's generation is still the token's, and the put's parent is
-#   `token_at` (time travel, a fork);
+# - forward: the head is the put's parent, with no conflicting active claim
+#   (`claim_id IS NULL OR abs(claim_seq) <> seq OR claim_id = read_id`);
+# - from-the-read: the head's generation is still the token's — or this run claimed it
+#   with `aput_writes` before its first `aput` (`claim_id = read_id AND claim_seq = -seq`) —
+#   and the put's parent is `token_at` (time travel, a fork);
 # - token-0: the thread has no head row (`created`), the token's generation is 0, and the
 #   put's parent is `token_at`.
 # All but retry also need the parent checkpoint to exist (`parent`). A put without a token
-# is admitted. Admitting moves the head to this checkpoint under a new generation. A second
-# writer waits on the first's row lock, then re-checks against the committed row; so does
-# an insert that meets a row committed after the statement's snapshot.
+# is admitted. Admitting moves the head to this checkpoint under a new generation and
+# records `(claim_id = read_id, claim_seq = +new_seq)` (or NULLs when `read_id` is NULL;
+# positive `claim_seq` marks a head moved by `aput`, negative marks a pre-`aput` claim by
+# `aput_writes`, and `abs(claim_seq) <> seq` ignores stale claims after an older replica
+# moves `seq`).
+# A second writer waits on the first's row lock, then re-checks against the committed row;
+# so does an insert that meets a row committed after the statement's snapshot.
 #
 # `%(blobs)b`, not `%(blobs)s`: psycopg sends a `%s` list of bytes as a text array,
 # hex-escaped at twice the blob's size, which the client spends CPU encoding and the
@@ -69,6 +76,12 @@ head AS (
 PUT_SQL: LiteralString = f"""
 WITH refused AS (
     SELECT %(ours)s AND EXISTS (SELECT 1 FROM opc_patching_off) AS refused
+),
+-- One sequence draw shared by `seq` and `claim_seq` so both always match when a claim is
+-- active (and diverge if an older replica moves `seq` without knowing `claim_seq`).
+next_seq AS MATERIALIZED (
+    SELECT nextval('opc_head_seq') AS v
+    WHERE %(checkpoint_ns)s = '' AND NOT (SELECT refused FROM refused)
 ),
 -- A head row cannot tell a thread from one deleted under it (upstream's delete_thread
 -- leaves the row; generation 0 is also every adopted thread's); the put's parent still
@@ -83,20 +96,31 @@ moved AS (
     SET head_id = %(checkpoint_id)s,
         -- a retry of the put that made this the head leaves the head as it is
         seq = CASE WHEN h.head_id = %(checkpoint_id)s THEN h.seq
-                   ELSE nextval('opc_head_seq') END,
+                   ELSE (SELECT v FROM next_seq) END,
+        claim_id = CASE WHEN h.head_id = %(checkpoint_id)s THEN h.claim_id
+                        ELSE %(read_id)s::text END,
+        claim_seq = CASE WHEN h.head_id = %(checkpoint_id)s THEN h.claim_seq
+                         WHEN %(read_id)s::text IS NULL THEN NULL
+                         ELSE (SELECT v FROM next_seq) END,
         touched_at = now()
     WHERE h.thread_id = %(thread_id)s AND %(checkpoint_ns)s = ''
       AND NOT (SELECT refused FROM refused)
       AND (%(token_seq)s::bigint IS NULL
            OR h.head_id = %(checkpoint_id)s
-           OR ((h.head_id = %(parent_checkpoint_id)s
-                OR (h.seq = %(token_seq)s AND %(parent_checkpoint_id)s = %(token_at)s))
+           OR (((h.head_id = %(parent_checkpoint_id)s
+                 AND (h.claim_id IS NULL OR abs(h.claim_seq) <> h.seq
+                      OR h.claim_id = %(read_id)s::text))
+                OR ((h.seq = %(token_seq)s
+                     OR (h.claim_id = %(read_id)s::text AND h.claim_seq = -h.seq))
+                    AND %(parent_checkpoint_id)s = %(token_at)s))
                AND (SELECT parent_exists FROM parent)))
     RETURNING 1
 ),
 created AS (
-    INSERT INTO opc_thread_head AS h (thread_id, head_id, seq)
-    SELECT %(thread_id)s, %(checkpoint_id)s, nextval('opc_head_seq')
+    INSERT INTO opc_thread_head AS h (thread_id, head_id, seq, claim_id, claim_seq)
+    SELECT %(thread_id)s, %(checkpoint_id)s, (SELECT v FROM next_seq),
+           %(read_id)s::text,
+           CASE WHEN %(read_id)s::text IS NULL THEN NULL ELSE (SELECT v FROM next_seq) END
     WHERE %(checkpoint_ns)s = '' AND NOT (SELECT refused FROM refused)
       AND (%(token_seq)s::bigint IS NULL
            OR (%(token_seq)s = 0 AND %(parent_checkpoint_id)s = %(token_at)s
@@ -111,10 +135,18 @@ created AS (
     ON CONFLICT (thread_id) DO UPDATE
     SET head_id = EXCLUDED.head_id,
         seq = CASE WHEN h.head_id = EXCLUDED.head_id THEN h.seq ELSE EXCLUDED.seq END,
+        claim_id = CASE WHEN h.head_id = EXCLUDED.head_id THEN h.claim_id
+                        ELSE EXCLUDED.claim_id END,
+        claim_seq = CASE WHEN h.head_id = EXCLUDED.head_id THEN h.claim_seq
+                         ELSE EXCLUDED.claim_seq END,
         touched_at = now()
     WHERE %(token_seq)s::bigint IS NULL
        OR h.head_id = %(checkpoint_id)s
-       OR h.head_id = %(parent_checkpoint_id)s
+       OR (h.head_id = %(parent_checkpoint_id)s
+           AND (h.claim_id IS NULL OR abs(h.claim_seq) <> h.seq
+                OR h.claim_id = %(read_id)s::text))
+       OR (h.claim_id = %(read_id)s::text AND h.claim_seq = -h.seq
+           AND %(parent_checkpoint_id)s = %(token_at)s)
        OR h.seq = 0
     RETURNING 1
 ),
@@ -261,7 +293,8 @@ copied_head AS (
     WHERE EXISTS (SELECT 1 FROM copied_checkpoints) OR EXISTS (SELECT 1 FROM copied_blobs)
        OR EXISTS (SELECT 1 FROM copied_writes)
     ON CONFLICT (thread_id) DO UPDATE
-    SET head_id = EXCLUDED.head_id, seq = EXCLUDED.seq, touched_at = now()
+    SET head_id = EXCLUDED.head_id, seq = EXCLUDED.seq,
+        claim_id = NULL, claim_seq = NULL, touched_at = now()
 )"""  # noqa: S608 -- interpolates only callers' fixed fragments
 
 
@@ -315,14 +348,92 @@ SELECT (SELECT count(*) FROM checkpoints WHERE thread_id = %(target)s)
        + (SELECT count(*) FROM checkpoint_writes WHERE thread_id = %(target)s)
 """
 
-# Every write statement also gives its thread a head row if it has none (`_ensure_head`),
-# so a thread whose only rows are writes expires too. As PUT_SQL, it writes nothing when a
-# compressed write meets rehydrate's switch, and returns whether it refused.
-_PUT_WRITES_SQL: LiteralString = f"""
+
+# Pending writes (ADR-0047). Root-namespace writes carrying a 4-element read token
+# (`token_seq`, `token_at`, `read_id`) are fenced via a per-read claim on `opc_thread_head`:
+# - first write of the run (`h.seq = token_seq`, or `token_seq = 0` with no head row yet)
+#   advances `seq` and sets `(claim_id = read_id, claim_seq = -new_seq)` when `token_at`
+#   still exists (negative `claim_seq` lets the run's first `aput` still use the
+#   from-the-read arm for time-travel or adopted threads);
+# - subsequent writes of the same run (`h.claim_id = read_id AND abs(h.claim_seq) = h.seq`)
+#   stay admitted without bumping `seq` again (covers parallel Send tasks, `__interrupt__`
+#   after `__resume__`, and post-`aput` steps).
+# Subgraph writes and tokenless / legacy 3-element writes are unfenced and keep
+# `_ensure_head` so a thread whose only rows are writes still expires.
+# Returns `refusal`: 'patching_off', 'fenced', or NULL.
+def _put_writes_sql(on_conflict: LiteralString) -> LiteralString:
+    return f"""-- checkpoint_writes
 WITH refused AS (
     SELECT %(ours)s AND EXISTS (SELECT 1 FROM opc_patching_off) AS refused
 ),
-{_ensure_head("TRUE")},
+next_seq AS MATERIALIZED (
+    SELECT nextval('opc_head_seq') AS v
+    WHERE %(checkpoint_ns)s = '' AND %(read_id)s::text IS NOT NULL
+      AND NOT (SELECT refused FROM refused)
+),
+parent AS (
+    SELECT EXISTS (SELECT 1 FROM checkpoints
+                   WHERE thread_id = %(thread_id)s AND checkpoint_ns = ''
+                     AND checkpoint_id = %(token_at)s) AS parent_exists
+),
+claimed AS (
+    UPDATE opc_thread_head h
+    SET seq = CASE
+            WHEN h.claim_id = %(read_id)s::text AND abs(h.claim_seq) = h.seq THEN h.seq
+            ELSE (SELECT v FROM next_seq)
+        END,
+        claim_id = %(read_id)s::text,
+        claim_seq = CASE
+            WHEN h.claim_id = %(read_id)s::text AND abs(h.claim_seq) = h.seq
+                THEN h.claim_seq
+            ELSE -(SELECT v FROM next_seq)
+        END,
+        touched_at = now()
+    WHERE h.thread_id = %(thread_id)s
+      AND %(checkpoint_ns)s = ''
+      AND %(read_id)s::text IS NOT NULL
+      AND NOT (SELECT refused FROM refused)
+      AND (
+          (h.claim_id = %(read_id)s::text AND abs(h.claim_seq) = h.seq)
+          OR (h.seq = %(token_seq)s::bigint AND (SELECT parent_exists FROM parent))
+      )
+    RETURNING 1
+),
+created AS (
+    INSERT INTO opc_thread_head AS h (thread_id, head_id, seq, claim_id, claim_seq)
+    SELECT %(thread_id)s, %(token_at)s, (SELECT v FROM next_seq),
+           %(read_id)s::text, -(SELECT v FROM next_seq)
+    WHERE %(checkpoint_ns)s = ''
+      AND %(read_id)s::text IS NOT NULL
+      AND NOT (SELECT refused FROM refused)
+      AND %(token_seq)s::bigint = 0
+      AND (SELECT parent_exists FROM parent)
+      AND NOT EXISTS (SELECT 1 FROM opc_thread_head WHERE thread_id = %(thread_id)s)
+    ON CONFLICT (thread_id) DO UPDATE
+    SET head_id = COALESCE(h.head_id, EXCLUDED.head_id),
+        seq = CASE
+            WHEN h.claim_id = EXCLUDED.claim_id AND abs(h.claim_seq) = h.seq THEN h.seq
+            ELSE EXCLUDED.seq
+        END,
+        claim_id = EXCLUDED.claim_id,
+        claim_seq = CASE
+            WHEN h.claim_id = EXCLUDED.claim_id AND abs(h.claim_seq) = h.seq
+                THEN h.claim_seq
+            ELSE EXCLUDED.claim_seq
+        END,
+        touched_at = now()
+    WHERE h.seq = 0
+       OR (h.claim_id = EXCLUDED.claim_id AND abs(h.claim_seq) = h.seq)
+    RETURNING 1
+),
+{_ensure_head("(%(checkpoint_ns)s <> '' OR %(read_id)s::text IS NULL)")},
+gate AS (
+    SELECT refused,
+           NOT refused AND (%(checkpoint_ns)s <> '' OR %(read_id)s::text IS NULL
+                            OR EXISTS (SELECT 1 FROM claimed)
+                            OR EXISTS (SELECT 1 FROM created)) AS go
+    FROM refused
+),
 written AS (
     INSERT INTO checkpoint_writes
         (thread_id, checkpoint_ns, checkpoint_id, task_id, task_path, idx, channel, type,
@@ -331,19 +442,21 @@ written AS (
            w.idx, w.channel, w.type, w.blob
     FROM unnest(%(idx)s::int[], %(channels)s::text[], %(types)s::text[],
                 %(blobs)b::bytea[]) AS w(idx, channel, type, blob)
-    WHERE NOT (SELECT refused FROM refused)
+    WHERE (SELECT go FROM gate)
     ON CONFLICT (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
+    {on_conflict}
+)
+SELECT CASE WHEN refused THEN 'patching_off' WHEN NOT go THEN 'fenced' END AS refusal
+FROM gate
 """  # noqa: S608 -- interpolates only this module's fixed fragments
+
+
 # Upstream overwrites only when every write is a special channel (langgraph-checkpoint-postgres
 # 3.2.0, langgraph/checkpoint/postgres/aio.py:328-332).
-UPSERT_WRITES_SQL: LiteralString = (
-    _PUT_WRITES_SQL
-    + "    DO UPDATE SET channel = EXCLUDED.channel, type = EXCLUDED.type,"
-    + " blob = EXCLUDED.blob\n)\nSELECT refused FROM refused"
+UPSERT_WRITES_SQL: LiteralString = _put_writes_sql(
+    "DO UPDATE SET channel = EXCLUDED.channel, type = EXCLUDED.type, blob = EXCLUDED.blob"
 )
-INSERT_WRITES_SQL: LiteralString = (
-    _PUT_WRITES_SQL + "    DO NOTHING\n)\nSELECT refused FROM refused"
-)
+INSERT_WRITES_SQL: LiteralString = _put_writes_sql("DO NOTHING")
 
 # The order every checkpoint read returns: newest checkpoint first. Thread and namespace
 # break ties, so the order is total and `AFTER` can continue from any row.
@@ -798,7 +911,8 @@ WITH candidate AS (
 -- or every later pass finds it again and the thread never expires. The generation stays,
 -- so a token read before still matches.
 refreshed AS (
-    UPDATE opc_thread_head h SET touched_at = now(), head_id = c.newer_root
+    UPDATE opc_thread_head h
+    SET touched_at = now(), head_id = c.newer_root, claim_id = NULL, claim_seq = NULL
     FROM candidate c WHERE h.thread_id = c.thread_id AND c.newer_root IS NOT NULL
 ),
 gone AS (
