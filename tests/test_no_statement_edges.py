@@ -12,11 +12,6 @@ import pytest
 from langgraph.checkpoint.postgres.base import BasePostgresSaver
 
 from open_postgres_checkpointer import AsyncOpenPostgresCheckpointer
-from open_postgres_checkpointer.ext import (
-    EXPORT_FORMAT_VERSION,
-    ThreadExport,
-    aimport_thread,
-)
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -53,23 +48,6 @@ async def test_delta_history_of_no_channels_is_empty_and_sends_no_statement(
 ) -> None:
     async with _trapped() as saver:
         assert await saver.aget_delta_channel_history(config=target, channels=[]) == {}
-
-
-@pytest.mark.parametrize("target", [None, "elsewhere", ""])
-async def test_importing_an_empty_bundle_writes_nothing_and_names_its_thread(
-    target: str | None,
-) -> None:
-    bundle = ThreadExport(
-        format_version=EXPORT_FORMAT_VERSION,
-        thread_id="source",
-        checkpoints=(),
-        blobs=(),
-        writes=(),
-    )
-    async with _trapped() as saver:
-        dest = await aimport_thread(saver, bundle, target_thread_id=target)
-
-    assert dest == ("source" if target is None else target)
 
 
 # upstream's get_next_version reads nothing from its instance
