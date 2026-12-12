@@ -66,7 +66,9 @@ Rules a change must keep
 4. No lock in the saver: LangGraph sends one run's puts in order, and two runs on one thread
    meet the fence inside the database.
 5. Serializing, compressing, patching and decoding run on the saver's one codec thread
-   (``_on_codec_thread``), never on the event loop.
+   (``_on_codec_thread``), never on the event loop. The bulk ``ext/`` reads
+   (``aexport_thread``, ``aget_latest_tuples``, ``aget_channel_history``) decode on
+   ``asyncio.to_thread`` instead, so they do not hold up live puts and reads.
 
 More: docs/architecture.md and docs/adr/.
 """
@@ -321,8 +323,8 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
     held in memory (and fetched on a cache miss) to patch against; ``0`` disables both
     base caching and patching while still compressing full copies and pending writes.
 
-    Serializing stored values and writes, compressing, patching and decoding them run on
-    one thread per saver, never on the event loop, so zstd's large, short-lived buffers
+    In the saver's own methods, serializing stored values and writes, compressing, patching
+    and decoding them run on one thread per saver, never on the event loop, so zstd's large, short-lived buffers
     come from one allocator arena instead of one per worker thread. The checkpoint's
     inline JSON (primitive channel values of any size stay there) and its metadata are
     encoded and decoded by psycopg on the event loop, as upstream's are. glibc may still keep freed buffers

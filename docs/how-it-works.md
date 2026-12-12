@@ -35,7 +35,7 @@ weaknesses.
 | **5. Redundant blob reads in `alist`** — `SELECT_SQL` aggregates `checkpoint_blobs` inside a correlated subquery per checkpoint row. | An unchanged 1 MB channel referenced by 50 checkpoints is transferred and deserialized 50 times. | Deduplicates `(thread_id, checkpoint_ns, channel, version)` across each 100-row page in SQL (`SELECT DISTINCT`) and decodes shared values **once per page**. |
 | **6. No concurrent-run protection (silent thread forks)** — two overlapping `ainvoke` calls on one `thread_id` both commit and interleave. | Double-clicks, webhook retries, or worker timeouts silently fork and corrupt conversation history. | Built-in **optimistic second-writer fence** (`opc_thread_head` + `__opc_head` token) checked inside `PUT_SQL`. The losing run writes nothing and raises `ThreadConflictError`. |
 | **7. Missing operational & lifecycle primitives** — no thinning (`keep_last`), no `delete_for_runs`, no idle-thread expiry, no `copy_thread`, no thread listing, no concurrency-safe `setup()`. | Teams build fragile ad-hoc SQL jobs that race live runs or accidentally break `DeltaChannel` replay. | Ships `aprune(..., keep_last=N)`, `adelete_for_runs`, `asweep_expired`, `acopy_thread`, `alist_threads` (with partial index), and advisory-locked `setup()`. |
-| **8. Event-loop blocking & thread-pool allocator bloat** — `_load_blobs` runs synchronously on the event loop; writes fan out over Python's default thread pool. | Deserializing large channels stalls all async tasks; multi-thread allocations fragment glibc arenas. | Runs all serde, zstd compression, patching, and decoding on **one dedicated codec thread** per saver (`opc-codec`). |
+| **8. Event-loop blocking & thread-pool allocator bloat** — `_load_blobs` runs synchronously on the event loop; writes fan out over Python's default thread pool. | Deserializing large channels stalls all async tasks; multi-thread allocations fragment glibc arenas. | Runs the base saver's serde, zstd compression, patching, and decoding on **one dedicated codec thread** per saver (`opc-codec`). |
 | **9. Uncompressed pending writes** — task outputs in `checkpoint_writes` are stored raw. | Fan-out workflows (e.g., 50 `Send` workers) spend 69–74% of total disk on uncompressed writes. | Compresses pending writes ≥ 256 B with zstd (`opc:zstd:`) when smaller, cutting fan-out write storage by up to **22%**. |
 
 ### Headline benchmark results
@@ -643,10 +643,14 @@ query plans:
 
 ### 4.5 Single codec thread & hot-path allocation hygiene
 
-- **One `opc-codec` thread per saver (`ThreadPoolExecutor(max_workers=1)`):** Keeps CPU-bound
-  serialization, deserialization, and zstd compression off the asyncio event loop so network I/O
-  and concurrent coroutines stay responsive, while confining zstd's short-lived large buffers to a
-  **single glibc malloc arena** rather than fragmenting RSS across a multi-thread pool.
+- **One `opc-codec` thread per saver (`ThreadPoolExecutor(max_workers=1)`):** Keeps the base
+  saver's CPU-bound serialization, deserialization, and zstd compression off the asyncio event loop
+  so network I/O and concurrent coroutines stay responsive, while confining zstd's short-lived large
+  buffers to a **single glibc malloc arena** rather than fragmenting RSS across a multi-thread pool.
+- **Bulk `ext/` reads decode on a worker thread:** `aexport_thread`, `aget_latest_tuples` and
+  `aget_channel_history` decode with `asyncio.to_thread` instead, so a long decode does not hold up
+  live puts and reads. `aget_channel_values` and `aget_delta_channel_history` stay on the codec
+  thread.
 - **Fewer codec hops & zero wasted copies:**
   - `aput` splits inline vs. blob channels in a single pass without copying the entire
     `channel_values` dict or populating unchanged blob entries (**−48.6%** in Python overhead) and
