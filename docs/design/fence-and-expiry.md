@@ -98,15 +98,17 @@ For a root namespace put with parent `P`, new checkpoint `N` and token `(s, A)`:
 | Arm | Admit when | Covers |
 |---|---|---|
 | idempotent | `head_id = N` | A retried put whose first attempt committed (one round trip per `put`, safe to retry: a retry is a no-op). Head unchanged |
-| forward | `head_id = P`, and `P` still exists | Every put after the run's first (U3), and a first put from the current head |
-| from the read | `seq = s`, `P = A`, and `A` still exists | A run's first put when nothing of ours wrote since its read: time travel, `__copy__`, and a resume after an upstream saver wrote during a rolling deploy (E2.4) |
+| forward | `head_id = P`, `P` still exists, and no other run holds an active `aput_writes` claim (`claim_id` is NULL, `abs(claim_seq) <> seq`, or `claim_id = read_id`; [ADR-0047](../adr/0047-fence-aput-writes.md)) | Every put after the run's first (U3), and a first put from the current head |
+| from the read | `seq = s` (or this run's own `aput_writes` claimed the head first: `claim_id = read_id` and `claim_seq = -seq`), `P = A`, and `A` still exists | A run's first put when nothing of ours wrote since its read: time travel, `__copy__`, and a resume after an upstream saver wrote during a rolling deploy (E2.4) |
 | first write | no row, and either no token, or `s` is 0, `P = A` and `A` still exists | An adopted thread, a new thread |
 | no token | always | Conformance (U7), direct `aput` callers, a run's first put on a new thread (its read returned nothing) |
 
 Unlike attempt 1, the rule never looks at `metadata["source"]`: the "from the read" arm covers
 every deliberate branch, because a branch is exactly a first put whose parent is the checkpoint the
 run read. Admitting moves `head_id` to `N`, sets `seq = nextval('opc_head_seq')` and
-`touched_at = now()`.
+`touched_at = now()`, and records the run's claim (`claim_id = read_id`, `claim_seq` the new
+`seq`; both NULL for a token without a `read_id`); an idempotent retry leaves `seq` and the claim
+as they are.
 
 It runs inside `PUT_SQL`, in the same statement and round trip, as an `UPDATE … RETURNING` CTE plus
 an `INSERT … ON CONFLICT DO UPDATE … WHERE … RETURNING` CTE for the no-row case. The blob, patch and

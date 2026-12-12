@@ -287,7 +287,8 @@ flowchart TB
         Index: opc_blob_patch_base"]
         TH["opc_thread_head (fillfactor = 70, no secondary indexes)
         PK: thread_id
-        head_id TEXT | seq BIGINT (opc_head_seq) | touched_at TIMESTAMPTZ"]
+        head_id TEXT | seq BIGINT (opc_head_seq) | touched_at TIMESTAMPTZ
+        claim_id TEXT | claim_seq BIGINT"]
         PO["opc_patching_off
         single-row switch set by rehydrate"]
     end
@@ -494,7 +495,7 @@ to application-level hope.
 - **Admission inside the `aput_writes` statement:** A root-namespace write carrying a `read_id`
   is admitted only if its run already holds the claim (`claim_id = read_id` and
   `abs(claim_seq) = seq`), or it is the run's first write and claims the head:
-  `seq = token_seq` and `token_at` still exists, or no head row exists and `token_seq = 0`. A
+  `token_at` still exists, and either `seq = token_seq` or no head row exists and `token_seq = 0`. A
   claim advances `seq`, so a concurrent run that read the same head is refused at its next write
   or put. Writes
   without a `read_id` and subgraph writes are not fenced.
