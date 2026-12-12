@@ -412,3 +412,28 @@ The saver carries upstream's migrations as of `langgraph-checkpoint-postgres` 3.
   check, at a saver's first operation.
 - Using that database needs a release of this package that carries the new migration. Until one
   is out, do not run a newer upstream's `setup()` on a database this saver uses.
+
+## When upstream changes the delta-history API
+
+LangGraph rebuilds a `DeltaChannel` value by calling the saver's `aget_delta_channel_history`
+(or `get_delta_channel_history`), and this saver overrides both with a query of its own. Upstream
+marks the method beta: in `langgraph-checkpoint` 4.3.2 its docstring says the signature, the
+return shape (`DeltaChannelHistory`) and the interaction with `_DeltaSnapshot` blobs may change.
+
+- **The dependency's upper bound** ([Supported versions](#supported-versions)) keeps the next
+  major release of `langgraph-checkpoint` from installing beside this package. A release inside
+  the bound can still change a beta method.
+- **The weekly `upstream-drift` workflow** installs the newest `langgraph`,
+  `langgraph-checkpoint`, `langgraph-checkpoint-postgres` and `psycopg`, past this package's lock
+  and bounds, and runs the vendored-migrations, contract and write-ordering checks, the corpus,
+  upstream's baseline conformance and this saver's own conformance against them. Among those,
+  `tests/integration/test_upstream_written.py` checks that this saver's delta history equals
+  upstream's saver's on the same rows. The job runs on a schedule, not on pull requests, and moves
+  no pin: a failure names the drift, and the pins move by hand, with evidence. It sees a new
+  major release only once a `langgraph` release accepts one (`langgraph` 1.2.24 requires
+  `langgraph-checkpoint` below 5).
+
+What follows for an application is not decided yet. A new major release of `langgraph-checkpoint`
+needs a release of this package that widens the bound. How this package would follow a change to
+the beta method inside the bound, or its removal, and whether such a change would count as a
+breaking change under [Python API stability](#storage-format-and-versioning), are open.
