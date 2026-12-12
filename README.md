@@ -11,7 +11,7 @@
 
 [Documentation](https://davidallada.github.io/open-postgres-checkpointer/) · [Why & How It Works](https://github.com/davidallada/open-postgres-checkpointer/blob/main/docs/how-it-works.md) · [Quickstart](https://github.com/davidallada/open-postgres-checkpointer/blob/main/docs/quickstart.md) · [Benchmarks](#benchmarks) · [Changelog](https://github.com/davidallada/open-postgres-checkpointer/blob/main/CHANGELOG.md)
 
-> **Status:** `1.0.0` is stable. Tested against upstream's `langgraph-checkpoint-conformance` suite. Please report bugs or edge cases in [GitHub Issues](https://github.com/davidallada/open-postgres-checkpointer/issues).
+> **Status:** stable since `1.0.0`. Tested against upstream's `langgraph-checkpoint-conformance` suite. Please report bugs or edge cases in [GitHub Issues](https://github.com/davidallada/open-postgres-checkpointer/issues).
 
 ---
 

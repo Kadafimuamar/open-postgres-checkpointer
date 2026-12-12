@@ -19,7 +19,8 @@ the spike's commit (`measured` below means "by that run"; the appendix is the re
   starts from the checkpoint that was read. The check is a few CTEs inside the existing single
   `PUT_SQL` statement. A refused put writes nothing and raises a new, non-retryable
   `ThreadConflictError`. A put with no token (upstream's conformance suite, direct callers) is
-  admitted as today.
+  admitted as today. Since [ADR-0047](../adr/0047-fence-aput-writes.md), `aget_tuple`'s token
+  also carries a per-read `read_id`, which fences root `aput_writes` with a claim on the same row.
 - **Expiry:** inactivity on the database clock. `asweep_expired(idle_for=…)` deletes whole threads
   idle longer than `idle_for`, one thread per statement, and in that statement re-checks the
   generation it chose, the idle time, and the checkpoint table, so a thread deleted and re-created
@@ -51,9 +52,11 @@ checks a token on every put: a token is only fresh for the run's first put.
 CREATE SEQUENCE opc_head_seq;
 CREATE TABLE opc_thread_head (
     thread_id  text PRIMARY KEY,
-    head_id    text,                -- root namespace's head; NULL for a row put_writes made
-    seq        bigint NOT NULL,     -- generation: nextval on every head move; 0 = row made by put_writes
-    touched_at timestamptz NOT NULL DEFAULT now()
+    head_id    text,                -- root namespace's head; NULL for a row an unfenced put_writes made
+    seq        bigint NOT NULL,     -- generation: nextval on every head move or write claim; 0 = not ours yet
+    touched_at timestamptz NOT NULL DEFAULT now(),
+    claim_id   text,                -- read_id of the run holding the claim (ADR-0047, migration 9)
+    claim_seq  bigint               -- the claim's generation: negative from a write, positive from a put
 ) WITH (fillfactor = 70);
 ```
 
@@ -62,8 +65,9 @@ thread, and both always write the root namespace (U3); subgraph namespaces are n
 checkpoint (U4), so they never collide between racing runs, and a counter shared across them would
 make parallel subgraph tasks conflict with each other (premortem item 1). And expiry is per thread,
 not per namespace (per-namespace expiry leaves subgraph rows behind). Only root
-namespace puts move the row; a subgraph put, like `aput_writes`, only creates it when it is missing
-(§3.1).
+namespace puts move the head, and a fenced root `aput_writes` claims the row
+([ADR-0047](../adr/0047-fence-aput-writes.md)); a subgraph put, like an unfenced `aput_writes`, only
+creates the row when it is missing (§3.1).
 
 No column is indexed except the key, so every update can be HOT: 1,005 updates of one row in E2.11
 were all HOT at fillfactor 70 (`measured`).
@@ -76,11 +80,15 @@ joined into the existing statement) and add to `configurable`, for root namespac
 - `config`: `__opc_head = '["<thread_id>", <seq>, "<checkpoint_id>"]'`
 - `parent_config`: the same with the parent's id (U2: `__copy__` reaches the check only this way).
 
+Since [ADR-0047](../adr/0047-fence-aput-writes.md), `aget_tuple` appends a fourth element, a random
+per-read `read_id` (`'["<thread_id>", <seq>, "<checkpoint_id>", "<read_id>"]'`), which fences root
+`aput_writes`; `alist` keeps the three-element shape above, which does not.
+
 `seq` is 0 when the thread has no row (an adopted thread upstream wrote). The `__` prefix keeps it
 out of checkpoint metadata (`langgraph/checkpoint/base/__init__.py:798`), as attempt 1 found. The
 value is an opaque string so it survives JSON and msgpack round trips. A token whose thread does not
 match the put, or that is malformed, is treated as absent. This is attempt 1's helper pair
-(`_mint_head_token` / `_head_token_seq`), qualified by thread
+(`_mint_head_token` / `_head_token_seq`, here `_head_token`), qualified by thread
 instead of namespace and extended with the checkpoint id.
 
 ### 2.3 The admission rule
@@ -90,15 +98,17 @@ For a root namespace put with parent `P`, new checkpoint `N` and token `(s, A)`:
 | Arm | Admit when | Covers |
 |---|---|---|
 | idempotent | `head_id = N` | A retried put whose first attempt committed (one round trip per `put`, safe to retry: a retry is a no-op). Head unchanged |
-| forward | `head_id = P`, and `P` still exists | Every put after the run's first (U3), and a first put from the current head |
-| from the read | `seq = s`, `P = A`, and `A` still exists | A run's first put when nothing of ours wrote since its read: time travel, `__copy__`, and a resume after an upstream saver wrote during a rolling deploy (E2.4) |
+| forward | `head_id = P`, `P` still exists, and no other run holds an active `aput_writes` claim (`claim_id` is NULL, `abs(claim_seq) <> seq`, or `claim_id = read_id`; [ADR-0047](../adr/0047-fence-aput-writes.md)) | Every put after the run's first (U3), and a first put from the current head |
+| from the read | `seq = s` (or this run's own `aput_writes` claimed the head first: `claim_id = read_id` and `claim_seq = -seq`), `P = A`, and `A` still exists | A run's first put when nothing of ours wrote since its read: time travel, `__copy__`, and a resume after an upstream saver wrote during a rolling deploy (E2.4) |
 | first write | no row, and either no token, or `s` is 0, `P = A` and `A` still exists | An adopted thread, a new thread |
 | no token | always | Conformance (U7), direct `aput` callers, a run's first put on a new thread (its read returned nothing) |
 
 Unlike attempt 1, the rule never looks at `metadata["source"]`: the "from the read" arm covers
 every deliberate branch, because a branch is exactly a first put whose parent is the checkpoint the
 run read. Admitting moves `head_id` to `N`, sets `seq = nextval('opc_head_seq')` and
-`touched_at = now()`.
+`touched_at = now()`, and records the run's claim (`claim_id = read_id`, `claim_seq` the new
+`seq`; both NULL for a token without a `read_id`); an idempotent retry leaves `seq` and the claim
+as they are.
 
 It runs inside `PUT_SQL`, in the same statement and round trip, as an `UPDATE … RETURNING` CTE plus
 an `INSERT … ON CONFLICT DO UPDATE … WHERE … RETURNING` CTE for the no-row case. The blob, patch and
@@ -119,14 +129,16 @@ statement is the prototype.
 | E2.6 A put with no token from a non-head parent | Admitted |
 
 **Generation 0 needs the read checkpoint.** A
-backfilled row, a row `put_writes` made and a thread with no row all carry generation 0, so the
+backfilled row, a row an unfenced `put_writes` made and a thread with no row all carry generation 0, so the
 generation alone cannot tell a run that read a since-deleted thread from one that read an adopted
 thread. Without more, such a run was admitted after `adelete_thread` or a sweep, through the
 first-write arm or, once its own `put_writes` re-created a generation-0 row, through the
 from-the-read arm. Both arms therefore also require, at generation 0, that the checkpoint the run
 read still exists, and the first-write arm admits only the run's first put (`P = A`). Generation 0
 stays for those rows: a run's writes can commit before its first put (U6), and a fresh generation
-on that row would refuse the run's own first put. Tests:
+on that row would refuse the run's own first put. A fenced root write does take a fresh
+generation, but records its run's claim, which admits that run's first put from the read
+([ADR-0047](../adr/0047-fence-aput-writes.md)). Tests:
 `test_a_run_that_read_an_adopted_thread_is_refused_after_delete_thread` and
 `test_a_run_on_an_adopted_thread_deleted_mid_run_is_refused_at_its_next_put`, both failing before
 the change (`measured`).
@@ -195,7 +207,8 @@ exists, so admitting none means the row is gone. Test:
 ### 2.5 What the loser sees
 
 `ThreadConflictError(CheckpointerError)` in `_errors.py`, raised from `aput`, with the thread, the
-put's parent and the current head. Nothing of the put is written. The saver does not retry it (a
+put's parent and the current head (and from a fenced root `aput_writes`, with the thread, the
+write's checkpoint and the current head; [ADR-0047](../adr/0047-fence-aput-writes.md)). Nothing of the put is written. The saver does not retry it (a
 retry with the same config is refused again), and it is not a subclass of anything a retry loop
 catches. Its message says what U5 measured: under the default `durability="async"` the run's nodes
 have already run, so their side effects (tool calls, model spend) happened and are lost from the
@@ -231,8 +244,8 @@ turn that means re-submitting the message on top of the winner's turn.
 
 ### 3.1 Model
 
-A thread expires as a whole when no root namespace put of ours touched it for `idle_for`, on the
-database's clock (`touched_at = now()` in the put's statement). Client clocks are never used:
+A thread expires as a whole when no root namespace put or fenced root write of ours touched it for
+`idle_for`, on the database's clock (`touched_at = now()` in the writer's statement). Client clocks are never used:
 checkpoint ids are client uuid6 and `copy_thread` keeps them, so a fresh copy would look old (U8,
 premortem item 3). Expiry has a writer by construction (every put), which an earlier design lacked. An explicit per-thread `expires_at` is the alternative (decision D3).
 
@@ -241,9 +254,10 @@ Who writes `touched_at`:
 | Writer | How |
 |---|---|
 | Root namespace `aput` | The fence's head move |
-| `aput_writes`, and a subgraph `aput` | `INSERT … (thread_id, NULL, 0, now()) ON CONFLICT DO NOTHING` in its statement, so a thread whose only rows are writes (U6), or a run that wrote after its thread was swept, has a row and expires. It does not refresh an existing row; it holds it `FOR KEY SHARE`, so a sweep skips a thread whose writes are still uncommitted, which it could not see to delete (before, they were left with no row, as were a swept run's later subgraph checkpoints: `test_writes_racing_the_sweep_of_their_thread_still_expire`, `test_a_subgraph_put_after_its_thread_was_swept_still_expires`, both failing before the change, `measured`) |
+| A fenced root `aput_writes` (with a `read_id`) | Claims the row in its statement: sets `claim_id` and `claim_seq`, takes a new generation on the run's first write, and sets `touched_at = now()`; with no row yet (`token_seq` 0, the read checkpoint still there) it inserts one holding the claim ([ADR-0047](../adr/0047-fence-aput-writes.md)) |
+| An unfenced `aput_writes` (subgraph, or no `read_id`), and a subgraph `aput` | `INSERT … (thread_id, NULL, 0, now()) ON CONFLICT DO NOTHING` in its statement, so a thread whose only rows are writes (U6), or a run that wrote after its thread was swept, has a row and expires. It does not refresh an existing row; it holds it `FOR KEY SHARE`, so a sweep skips a thread whose writes are still uncommitted, which it could not see to delete (before, they were left with no row, as were a swept run's later subgraph checkpoints: `test_writes_racing_the_sweep_of_their_thread_still_expire`, `test_a_subgraph_put_after_its_thread_was_swept_still_expires`, both failing before the change, `measured`) |
 | `acopy_thread` | Creates or replaces the target's row with a new generation and `now()` |
-| The ledger migration that creates the table | Backfills one row per existing thread: `head_id` the newest root checkpoint, generation 0, `now()`. Adopted threads then expire `idle_for` after adoption unless written (decision D4). `head_id` must be set: the sweep's confirmation treats a NULL head as "no checkpoint of ours" and skips any thread that has a root checkpoint, which suits a row `put_writes` made but would put every adopted thread's expiry off by one more `idle_for` |
+| The ledger migration that creates the table | Backfills one row per existing thread: `head_id` the newest root checkpoint, generation 0, `now()`. Adopted threads then expire `idle_for` after adoption unless written (decision D4). `head_id` must be set: the sweep's confirmation treats a NULL head as "no checkpoint of ours" and skips any thread that has a root checkpoint, which suits a row an unfenced `put_writes` made but would put every adopted thread's expiry off by one more `idle_for` |
 
 ### 3.2 The method
 
@@ -336,7 +350,8 @@ gone. `adelete_thread` and `aprune(strategy="delete")` now run one transaction: 
 UPDATE` on the head rows, ordered by `thread_id` so two deletes cannot deadlock, then
 `DELETE_THREADS_SQL`, whose `READ COMMITTED` snapshot is taken after the lock and holds what those
 writers committed. A writer arriving later waits on the lock and finds the row gone: a fenced put
-is refused, a write or a tokenless put creates a new row, which expires. Unlike the sweep, delete
+or fenced root write is refused, an unfenced write or a tokenless put creates a new row, which
+expires. Unlike the sweep, delete
 waits: the user asked for this thread to go. Tests:
 `test_a_put_racing_the_delete_of_its_thread_is_deleted_too` and
 `test_writes_racing_the_delete_of_their_thread_are_deleted_too`, each for both callers, all failing
@@ -344,8 +359,8 @@ before the change (`measured`).
 
 **A write committing inside the sweep's statement.** The
 sweep ran one statement per thread: its snapshot was taken when it started, then it locked the
-head row `FOR UPDATE SKIP LOCKED` and deleted the thread's rows as that snapshot saw them. A write
-or a subgraph put holds the row only `FOR KEY SHARE` and never updates it, so one that committed
+head row `FOR UPDATE SKIP LOCKED` and deleted the thread's rows as that snapshot saw them. An unfenced
+write or a subgraph put holds the row only `FOR KEY SHARE` and never updates it, so one that committed
 after the snapshot and before the lock left no lock to skip and no newer row version to re-check:
 the sweep deleted the head row and left the write's rows with no head row, where no sweep finds
 them. The sweep now runs, per thread, one `READ COMMITTED` transaction: `SWEEP_LOCK_SQL` locks
@@ -368,8 +383,9 @@ fails if the first statement does not lock, and the first test fails if both sta
 snapshot (`measured`, by changing the code and running the tests).
 
 **A thread that expires under a live run** is deleted (decision D7). The run's next root put is
-refused (E2.10); its `aput_writes` in between land and re-create a row with generation 0, so those
-rows expire on a later pass. An earlier design's phantom row does not occur: a refused put writes
+refused (E2.10); its fenced root `aput_writes` in between are refused too (the checkpoint it read
+is gone), while its unfenced writes land and re-create a row with generation 0, so those rows
+expire on a later pass. An earlier design's phantom row does not occur: a refused put writes
 nothing.
 
 ## 4. `rehydrate`
