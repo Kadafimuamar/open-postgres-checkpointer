@@ -33,6 +33,19 @@ otherwise land in the measured runs' figures. ``ours-core``'s upstream tables sh
 ``upstream``'s (full-copies mode writes upstream's rows); its total exceeds upstream's only by
 ``opc_thread_head``, which every mode writes (ADR-0022).
 
+Shapes, sequential only, on each graph's arms: ``W-send`` / ``W-send-delta`` (the reply
+``Send``s to parallel workers) and ``W-interrupt`` / ``W-interrupt-delta`` (each turn stops
+at an ``interrupt`` and is resumed); see ``_greenfield``'s workloads.
+
+Every arm, in both sections, also times ``aput_writes`` and ``aget_delta_channel_history``
+(only a ``DeltaChannel`` graph reads the latter) while the graph ran: wall time, and per
+call upstream's lock wait or our saver's split (as ``aput``'s concurrent split).
+
+Sync savers: upstream's ``PostgresSaver`` and our ``OpenPostgresCheckpointer`` on the plain
+graph through ``graph.invoke``, each on a pool of ``POOL_SIZE``: one thread of N turns
+(``put`` over the last ``PUT_WINDOW`` puts, ``get_tuple``), then ``SYNC_KS`` threads at once
+for ``--conc-steps`` turns each. Speed only: both write the rows their async twins write.
+
     just bench-case four-arm
 """
 
@@ -43,21 +56,91 @@ import asyncio
 import functools
 import sys
 import time
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from typing import TYPE_CHECKING, Any
 
 import _greenfield as gf
 import _server
 import _stats
+from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+from open_postgres_checkpointer import OpenPostgresCheckpointer
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+    from langchain_core.runnables import RunnableConfig
+    from langgraph.checkpoint.base import (
+        ChannelVersions,
+        Checkpoint,
+        CheckpointMetadata,
+    )
 
 HARNESS = "four_arm.py"
 GRAPH_ARMS: dict[str, tuple[str, ...]] = {
     "W-graph": ("upstream", "upstream pipeline", "ours", "ours-core"),
     "W-delta": ("upstream", "ours", "ours-core"),
 }
+#: Sequential only: each shape on its graph's arms.
+SHAPE_ARMS: dict[str, tuple[str, ...]] = {
+    "W-send": GRAPH_ARMS["W-graph"],
+    "W-send-delta": GRAPH_ARMS["W-delta"],
+    "W-interrupt": GRAPH_ARMS["W-graph"],
+    "W-interrupt-delta": GRAPH_ARMS["W-delta"],
+}
+SYNC_ARMS = ("upstream sync", "ours sync")
+#: Threads at once on one sync saver: one, and one per pool connection.
+SYNC_KS = (1, gf.POOL_SIZE)
 _cell = functools.partial(gf.cell, HARNESS)
 _lat = functools.partial(gf.latency, HARNESS)
 _p = gf.p50_p95
 _q = gf.q_or_nan
+
+
+def _split(calls: Sequence[gf.Call]) -> dict[str, list[float]]:
+    """Each of our saver's calls' wall time split at its choke points; "other" is the
+    rest (serde dumps and event-loop scheduling)."""
+    return {
+        "pool_wait": [c.pool_ms for c in calls],
+        "statement": [c.stmt_ms - c.pool_ms for c in calls],
+        "codec_queue": [c.codec_wait_ms for c in calls],
+        "codec_run": [c.codec_run_ms for c in calls],
+        # the work was done; the coroutine waited for the loop to resume it
+        "codec_resume": [c.codec_ms - c.codec_wait_ms - c.codec_run_ms for c in calls],
+        "other": [c.wall_ms - c.stmt_ms - c.codec_ms for c in calls],
+    }
+
+
+def _op_cells(
+    name: str,
+    workload: str,
+    n: int,
+    rs: str,
+    label: str,
+    writes: Sequence[gf.Call],
+    histories: Sequence[gf.Call],
+) -> None:
+    """``aput_writes`` and ``aget_delta_channel_history`` of one run: wall time, then
+    upstream's lock wait or our split, as a line and cells."""
+    core = gf.ARMS[name].core
+    for op, calls in (
+        ("aput_writes", writes),
+        ("aget_delta_channel_history", histories),
+    ):
+        if not calls:
+            continue  # a plain graph reads no delta history
+        walls = [c.wall_ms for c in calls]
+        parts = _split(calls) if core else {"lock_wait": [c.lock_ms for c in calls]}
+        gf.emit(
+            f"     {op} {label} {name}: calls={len(calls)} wall p50/p95={_p(walls)} "
+            + " ".join(f"{p} p50/p95={_p(xs)}" for p, xs in parts.items())
+        )
+        _lat(name, workload, n, f"{op}_ms{rs}", walls)
+        for p, xs in parts.items():
+            _lat(name, workload, n, f"{op}_{p}_ms{rs}", xs)
 
 
 # ──────────────────────────────────────────────────────────────── sequential
@@ -77,6 +160,15 @@ async def sequential(
             for name in gf.rotated(arms, rep):
                 r = await gf.run_cell(base_uri, workload, gf.ARMS[name], n, rep)
                 gf.report_cell(r)
+                _op_cells(
+                    name,
+                    workload,
+                    n,
+                    f":rep{rep}",
+                    f"{workload} N={n} rep={rep}",
+                    r.writes,
+                    r.histories,
+                )
                 sys.stdout.flush()
                 by_arm.setdefault(name, []).append(r)
                 window = r.put_ms[-gf.PUT_WINDOW :]
@@ -159,6 +251,10 @@ async def concurrent(
                     wall = time.perf_counter() - t0
                     if sampler is not None:
                         sampler.cancel()
+                    writes, histories = (
+                        list(saver.write_calls),
+                        list(saver.history_calls),
+                    )
                     cpu_ms = (time.process_time() - c0) * 1e3
                     peak_kb = gf.proc_kb("VmHWM") - rss0
                     for t in range(k):
@@ -198,26 +294,16 @@ async def concurrent(
                 if not arm.core:  # ours has no saver-wide lock
                     _lat(name, wl, k, f"aput_lock_wait_ms{rs}", locks)
                 if arm.core:
-                    # Each put's wall time split at the saver's choke points;
-                    # "other" is the rest (serde dumps and event-loop scheduling)
-                    calls = saver.puts
-                    parts = {
-                        "pool_wait": [c.pool_ms for c in calls],
-                        "statement": [c.stmt_ms - c.pool_ms for c in calls],
-                        "codec_queue": [c.codec_wait_ms for c in calls],
-                        "codec_run": [c.codec_run_ms for c in calls],
-                        # the work was done; the coroutine waited for the loop to resume it
-                        "codec_resume": [
-                            c.codec_ms - c.codec_wait_ms - c.codec_run_ms for c in calls
-                        ],
-                        "other": [c.wall_ms - c.stmt_ms - c.codec_ms for c in calls],
-                    }
+                    parts = _split(saver.puts)
                     gf.emit(
                         f"     split {workload} K={k} rep={rep} {name}: "
                         + " ".join(f"{p} p50/p95={_p(xs)}" for p, xs in parts.items())
                     )
                     for p, xs in parts.items():
                         _lat(name, wl, k, f"aput_{p}_ms{rs}", xs)
+                _op_cells(
+                    name, wl, k, rs, f"{workload} K={k} rep={rep}", writes, histories
+                )
                 p50s.setdefault((workload, name), []).append(_q(puts, 0.5))
     # The concurrency bar is judged on the median of the per-repetition p50s: one
     # K-thread race is too noisy to judge alone.
@@ -237,6 +323,172 @@ async def concurrent(
         )
 
 
+# ──────────────────────────────────────────────────────────────── sync savers
+
+
+class _SyncTimed:
+    """Each ``put``'s wall time, for the sync saver it is mixed into."""
+
+    put_ms: list[float]
+
+    def put(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
+        t0 = time.perf_counter()
+        out = super().put(config, checkpoint, metadata, new_versions)  # pyright: ignore[reportAttributeAccessIssue] -- the saver it is mixed into
+        self.put_ms.append((time.perf_counter() - t0) * 1e3)
+        return out
+
+
+class _UpstreamSync(_SyncTimed, PostgresSaver):
+    pass
+
+
+class _OursSync(_SyncTimed, OpenPostgresCheckpointer):
+    pass
+
+
+@contextmanager
+def _sync_saver(uri: str, name: str) -> Iterator[_UpstreamSync | _OursSync]:
+    """The sync saver *name*, set up, on a pool of ``POOL_SIZE`` connections."""
+    with PostgresSaver.from_conn_string(uri) as plain:
+        plain.setup()
+    with ExitStack() as stack:
+        saver: _UpstreamSync | _OursSync
+        if name == "ours sync":
+            saver = stack.enter_context(
+                _OursSync.from_conn_string(
+                    uri, min_size=gf.POOL_SIZE, max_size=gf.POOL_SIZE
+                )
+            )
+            saver.setup()  # our own tables; upstream's are already there
+        else:
+            # The async arms' pool settings (_greenfield.open_saver).
+            pool = stack.enter_context(
+                ConnectionPool(
+                    uri,
+                    min_size=gf.POOL_SIZE,
+                    max_size=gf.POOL_SIZE,
+                    kwargs={
+                        "autocommit": True,
+                        "prepare_threshold": 0,
+                        "row_factory": dict_row,
+                    },
+                    open=False,
+                )
+            )
+            pool.wait()
+            saver = _UpstreamSync(conn=pool)
+        saver.put_ms = []
+        yield saver
+
+
+def _sync_run(
+    uri: str, name: str, turns: int, k: int
+) -> tuple[list[float], list[float], float]:
+    """*k* threads of *turns* turns each through ``graph.invoke`` on one sync saver:
+    its puts, then ``READ_SAMPLES`` timed ``get_tuple`` of thread t0, and the turns' wall."""
+    messages = gf.build_conversation(turns)
+    expected = gf.serialized(messages)
+    with _sync_saver(uri, name) as saver:
+        graph = gf.build_graph(messages, delta=False).compile(checkpointer=saver)
+
+        def drive(t: int) -> None:
+            config = gf.thread_config(f"t{t}")
+            for i in range(turns):
+                graph.invoke({"messages": [messages[2 * i]]}, config)
+
+        t0 = time.perf_counter()
+        with ThreadPoolExecutor(k) as threads:
+            list(threads.map(drive, range(k)))
+        wall = time.perf_counter() - t0
+        gets: list[float] = []
+        config: Any = {"configurable": {"thread_id": "t0", "checkpoint_ns": ""}}
+        for _ in range(gf.READ_SAMPLES):
+            t1 = time.perf_counter()
+            saver.get_tuple(config)
+            gets.append((time.perf_counter() - t1) * 1e3)
+        for t in range(k):
+            snap = graph.get_state(gf.thread_config(f"t{t}"))
+            if gf.serialized(snap.values["messages"]) != expected:
+                msg = f"sync {name}/K={k}: thread t{t} did not round-trip"
+                raise AssertionError(msg)
+        return list(saver.put_ms), gets, wall
+
+
+async def sync_savers(
+    base_uri: str,
+    names: Sequence[str],
+    ns: Sequence[int],
+    steps: int,
+    reps: int,
+) -> None:
+    gf.emit(
+        "\n## Sync savers — graph.invoke on the plain graph from plain threads: one "
+        f"thread of N turns, then K threads of {steps} turns each on one saver"
+    )
+
+    async def run(name: str, db: str, turns: int, k: int) -> Any:
+        uri = await gf.new_db(base_uri, db)
+        out = await asyncio.to_thread(_sync_run, uri, name, turns, k)
+        await gf.drop_db(base_uri, gf.bench_db_name(db))
+        return out
+
+    for n in ns:
+        by_arm: dict[str, tuple[list[float], list[float]]] = {}
+        for rep in range(reps):
+            for name in gf.rotated(names, rep):
+                puts, gets, _ = await run(name, f"sync_{name}_{n}_{rep}", n, 1)
+                window = puts[-gf.PUT_WINDOW :]
+                gf.emit(
+                    f"SYNC W-graph N={n:<5} rep={rep} {name:<14} puts={len(puts)} "
+                    f"put p50/p95(last{len(window)})={_p(window)} get p50/p95={_p(gets)}"
+                )
+                sys.stdout.flush()
+                _lat(name, "W-graph-sync", n, f"put_ms:rep{rep}", window)
+                _lat(name, "W-graph-sync", n, f"get_tuple_ms:rep{rep}", gets)
+                pooled = by_arm.setdefault(name, ([], []))
+                pooled[0].extend(window)
+                pooled[1].extend(gets)
+        ref = by_arm.get("upstream sync")
+        for name, (puts, gets) in by_arm.items():
+            gf.emit(
+                f"SUMMARY sync-seq W-graph {name:<14} "
+                f"put p50/p95(last{gf.PUT_WINDOW}, pooled reps)={_p(puts)} "
+                + (
+                    f"p50/upstream sync={_q(puts, 0.5) / _q(ref[0], 0.5):.2f} "
+                    f"vs-upstream sync={_stats.compare(puts, ref[0])} "
+                    if ref
+                    else ""
+                )
+                + f"get p50/p95={_p(gets)}"
+            )
+    for k in SYNC_KS:
+        for rep in range(reps):
+            for name in gf.rotated(names, rep):
+                puts, _, wall = await run(name, f"sync_conc_{name}_{k}_{rep}", steps, k)
+                gf.emit(
+                    f"SYNC-CONC W-graph K={k:<3} rep={rep} {name:<14} "
+                    f"turns/s={k * steps / wall:8.1f} put p50/p95={_p(puts)} "
+                    f"puts={len(puts)} roundtrip=ok({k} threads)"
+                )
+                sys.stdout.flush()
+                wl = "W-graph-sync-concurrent"
+                _cell(
+                    name,
+                    wl,
+                    k,
+                    f"throughput_turns_per_s:rep{rep}",
+                    k * steps / wall,
+                    "turns/s",
+                )
+                _lat(name, wl, k, f"put_ms:rep{rep}", puts)
+
+
 # ──────────────────────────────────────────────────────────────── driver
 
 
@@ -246,27 +498,35 @@ async def run(args: Any) -> None:
     gf.emit(f"pool size: {gf.POOL_SIZE} connections on every pooled arm")
     t0 = time.perf_counter()
     empty: dict[str, int] = {}
-    graph_arms = {
-        workload: kept
-        for workload, arms in GRAPH_ARMS.items()
-        if (
-            kept := tuple(
-                a for a in arms if gf.in_arms(args.arms, a, delta=workload == "W-delta")
+    graph_arms, shape_arms = (
+        {
+            workload: kept
+            for workload, arms in table.items()
+            if (
+                kept := tuple(
+                    a
+                    for a in arms
+                    if gf.in_arms(args.arms, a, delta=gf.WORKLOADS[workload].delta)
+                )
             )
-        )
-    }
+        }
+        for table in (GRAPH_ARMS, SHAPE_ARMS)
+    )
     for name in dict.fromkeys(a for arms in graph_arms.values() for a in arms):
         empty[name] = await gf.empty_schema_bytes(base_uri, gf.ARMS[name])
         gf.emit(f"EMPTY {name:<18} schema bytes after setup + VACUUM={empty[name]:,}")
         _cell(name, "empty-schema", 0, "total_bytes", empty[name], "bytes")
-    for n in (int(x) for x in args.ns.split(",")):
-        await sequential(base_uri, graph_arms, n, args.reps, empty)
+    ns = [int(x) for x in args.ns.split(",")]
+    for n in ns:
+        await sequential(base_uri, graph_arms | shape_arms, n, args.reps, empty)
     gf.emit(
         f"\n## Concurrent — K threads on one saver, {args.conc_steps} turns each "
         f"({args.reps} repetitions, arms interleaved inside each)"
     )
     for k in (int(x) for x in args.ks.split(",")):
         await concurrent(base_uri, graph_arms, k, args.conc_steps, args.reps)
+    if sync_arms := [a for a in SYNC_ARMS if gf.in_arms(args.arms, a, delta=False)]:
+        await sync_savers(base_uri, sync_arms, ns, args.conc_steps, args.reps)
     gf.emit(f"\nwall: {time.perf_counter() - t0:.0f}s")
 
 

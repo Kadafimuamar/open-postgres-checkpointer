@@ -83,13 +83,15 @@ CASES: dict[str, Case] = {
         "four_arm.py",
         ("--ns", "100", "--reps", "2", "--ks", "1,8", "--conc-steps", "25"),
         _HOUR,
-        "a 100-turn chat thread, then 1 and 8 threads at once on one saver",
+        "a 100-turn chat thread, its Send and interrupt shapes, then 1 and 8 threads"
+        " at once on one saver; the sync savers",
     ),
     "four-arm": Case(
         "four_arm.py",
         (),
         4 * _HOUR,
-        "a 400-turn chat thread x3, then 1, 8 and 32 threads at once on one saver",
+        "a 400-turn chat thread x3, its Send and interrupt shapes, then 1, 8 and 32"
+        " threads at once on one saver; the sync savers",
     ),
     "core": Case(
         "core_set.py",

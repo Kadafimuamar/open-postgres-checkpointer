@@ -149,14 +149,16 @@
           "type": "string"
         },
         "workload": {
-          "type": "string"
+          "type": "string",
+          "description": "The harness's workload, such as four_arm.py's W-graph, W-delta, W-send, W-send-delta, W-interrupt, W-interrupt-delta, W-graph-sync (each with a -concurrent twin where it has one)."
         },
         "n": {
           "type": "integer",
           "minimum": 0
         },
         "metric": {
-          "type": "string"
+          "type": "string",
+          "description": "What was timed, optionally with a :rep<i> suffix, such as aput_ms, aget_tuple_ms, aput_writes_ms, aget_delta_channel_history_ms; <op>_lock_wait_ms (upstream's saver-wide lock) or <op>_<part>_ms (our saver's split: pool_wait, statement, codec_queue, codec_run, codec_resume, other); and the sync savers' put_ms and get_tuple_ms."
         },
         "value": {
           "type": "number"

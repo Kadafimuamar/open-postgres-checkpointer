@@ -29,8 +29,8 @@ Each case is one harness plus its arguments, declared once in `CASES` in `run_al
 | Case | Harness | What it runs |
 |---|---|---|
 | `smoke` | `four_arm.py` | Every arm at toy sizes: a 30-turn chat thread, 2 threads at once |
-| `quick` | `four_arm.py` | A 100-turn chat thread (2 repeats), then 1 and 8 threads at once on one saver |
-| `four-arm` | `four_arm.py` | A 400-turn chat thread (3 repeats), then 1, 8 and 32 threads at once |
+| `quick` | `four_arm.py` | A 100-turn chat thread (2 repeats), also with a `Send` fan-out and an interrupt each turn, then 1 and 8 threads at once on one saver; the sync savers |
+| `four-arm` | `four_arm.py` | A 400-turn chat thread (3 repeats), also with a `Send` fan-out and an interrupt each turn, then 1, 8 and 32 threads at once; the sync savers |
 | `core` | `core_set.py` | Core-set 1–3: 1 and 10 MB appends; six ways a value changes; a 5,000-step thread with its disk growth curve and whole-history reads |
 | `large` | `large_threads.py --warm` | 1, 3 and 10 MB agent/tool threads; 50 threads under a bounded base cache |
 | `history` | `core_set.py --benches 4` | Reads 0 to 2,000 checkpoints behind the head, at snapshots, at random and after a fork |
@@ -99,6 +99,20 @@ four. `four_arm.py`, `large_threads.py` and `core_set.py` accept it, so every ca
 Every arm runs on a pool of `POOL_SIZE` connections (`_greenfield.py`), except
 `upstream pipeline`: upstream refuses a pool together with a pipeline
 (`langgraph/checkpoint/postgres/aio.py:57-60` in `langgraph-checkpoint-postgres` 3.2.0).
+
+`four_arm.py` runs each graph in three shapes, sequentially: the chat turn (`W-graph`,
+`W-delta`), the reply then `Send`ing to parallel workers (`W-send`, `W-send-delta`), and the
+reply node stopping at an `interrupt` that the turn resumes (`W-interrupt`,
+`W-interrupt-delta`). Its concurrent runs use the chat turn only. Besides `aput` and
+`aget_tuple`, every arm times `aput_writes` and, on a `DeltaChannel` graph,
+`aget_delta_channel_history`: wall time, then upstream's lock wait or our saver's split
+(`<op>_ms`, `<op>_lock_wait_ms`, `<op>_<part>_ms`).
+
+It also runs the sync savers, `upstream sync` (upstream's `PostgresSaver`) and `ours sync`
+(`OpenPostgresCheckpointer`), on the plain graph through `graph.invoke`, each on a pool of
+`POOL_SIZE`: one thread (`W-graph-sync`, `put_ms` and `get_tuple_ms`), then 1 and
+`POOL_SIZE` threads at once (`W-graph-sync-concurrent`). `--arms upstream` and `--arms ours`
+select them. They record speed only: each writes the rows its async twin writes.
 
 ## Server
 

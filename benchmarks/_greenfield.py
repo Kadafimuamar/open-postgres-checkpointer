@@ -28,6 +28,12 @@ the graphs):
             is a ``DeltaChannel`` with default settings; one ``ainvoke`` per turn.
 ``W-graph`` The same graph with a plain ``add_messages`` channel: the non-delta
             control for ``W-delta`` (a real graph writes three checkpoints per turn).
+``W-send`` / ``W-send-delta``
+            Either graph, the reply then ``Send``s to :data:`SEND_WORKERS` tasks that
+            each append a message in parallel, so their ``aput_writes`` overlap.
+``W-interrupt`` / ``W-interrupt-delta``
+            Either graph, the reply node stopping at an ``interrupt`` each turn; the turn
+            is a second ``ainvoke`` with ``Command(resume=...)``.
 """
 
 from __future__ import annotations
@@ -50,6 +56,7 @@ from typing import (
     Final,
     Literal,
     LiteralString,
+    NamedTuple,
     TypeVar,
     cast,
 )
@@ -62,6 +69,7 @@ from langgraph.checkpoint.serde.encrypted import EncryptedSerializer
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.types import Command, Send, interrupt
 from psycopg import AsyncConnection, sql
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import DictRow, dict_row
@@ -76,6 +84,7 @@ if TYPE_CHECKING:
     from collections.abc import (
         AsyncGenerator,
         AsyncIterator,
+        Awaitable,
         Callable,
         Iterator,
         Mapping,
@@ -88,6 +97,7 @@ if TYPE_CHECKING:
         ChannelVersions,
         Checkpoint,
         CheckpointMetadata,
+        DeltaChannelHistory,
     )
 
 _T = TypeVar("_T")
@@ -157,8 +167,9 @@ def prose(seed: int, target_bytes: int) -> str:
     return " ".join(words)
 
 
-def build_conversation(n_turns: int) -> list[BaseMessage]:
-    """Return ``2 * n_turns`` messages: one human and one AI message per turn."""
+def build_conversation(n_turns: int, workers: int = 0) -> list[BaseMessage]:
+    """Return ``(2 + workers) * n_turns`` messages: per turn one human and one AI
+    message, then one AI message per ``Send`` worker."""
     messages: list[BaseMessage] = []
     for turn in range(n_turns):
         span = MAX_TEXT_BYTES - MIN_TEXT_BYTES
@@ -176,6 +187,14 @@ def build_conversation(n_turns: int) -> list[BaseMessage]:
                 id=f"ai-{turn:05d}",
             )
         )
+        for i in range(workers):
+            seed = (1 << 31) + turn * workers + i  # apart from the seeds above
+            messages.append(
+                AIMessage(
+                    content=prose(seed, MIN_TEXT_BYTES + next(_lcg(seed)) % span),
+                    id=f"worker-{turn:05d}-{i}",
+                )
+            )
     return messages
 
 
@@ -556,11 +575,11 @@ POOL_SIZE = 8
 
 @dataclass
 class Call:
-    """One ``aput``'s own costs, so concurrent puts on one saver never share a counter."""
+    """One timed call's own costs, so concurrent calls on one saver never share a counter."""
 
     wall_ms: float = 0.0
     lock_ms: float = 0.0
-    # CoreSaver only: where one aput's wall time goes
+    # CoreSaver only: where one call's wall time goes
     pool_ms: float = 0.0  # waiting for a pool connection
     stmt_ms: float = 0.0  # statements, the pool wait included
     codec_ms: float = 0.0  # awaiting the codec thread, start to resume
@@ -568,12 +587,12 @@ class Call:
     codec_run_ms: float = 0.0  # the codec thread running this put's work
 
 
-#: The ``aput`` in progress in this task.
+#: The timed call in progress in this task.
 _CALL: ContextVar[Call | None] = ContextVar("gf_call", default=None)
 
 
 class TimedLock(asyncio.Lock):
-    """Upstream's saver-wide lock (``aio.py:428``), with each put's wait on it recorded."""
+    """Upstream's saver-wide lock (``aio.py:428``), with each timed call's wait on it recorded."""
 
     async def acquire(self) -> Literal[True]:
         t0 = time.perf_counter()
@@ -588,20 +607,36 @@ class TimedLock(asyncio.Lock):
 
 
 class _Timed:
-    """One :class:`Call` recorded per ``aput``, for any saver it is mixed into.
+    """One :class:`Call` recorded per ``aput``, ``aput_writes`` and
+    ``aget_delta_channel_history``, for any saver it is mixed into.
 
-    ``puts`` is in completion order. A call's wall time includes any wait on a
-    saver-wide lock, which ``lock_ms`` reports on its own.
+    ``puts``, ``write_calls`` and ``history_calls`` are in completion order. A call's wall time
+    includes any wait on a saver-wide lock, which ``lock_ms`` reports on its own.
     """
 
     puts: list[Call]
+    write_calls: list[Call]
+    history_calls: list[Call]
 
     def instrument(self) -> None:
-        self.puts = []
+        self.puts, self.write_calls, self.history_calls = [], [], []
 
     @property
     def put_ms(self) -> list[float]:
         return [c.wall_ms for c in self.puts]
+
+    async def _timed(self, calls: list[Call], op: Awaitable[_T]) -> _T:
+        """Await *op* with a fresh :class:`Call` as this task's, then record it."""
+        call = Call()
+        reset = _CALL.set(call)
+        t0 = time.perf_counter()
+        try:
+            out = await op
+        finally:
+            _CALL.reset(reset)
+        call.wall_ms = (time.perf_counter() - t0) * 1e3
+        calls.append(call)
+        return out
 
     async def aput(
         self,
@@ -610,25 +645,30 @@ class _Timed:
         metadata: CheckpointMetadata,
         new_versions: ChannelVersions,
     ) -> RunnableConfig:
-        call = Call()
-        token = _CALL.set(call)
-        t0 = time.perf_counter()
-        try:
-            out = await self._put(config, checkpoint, metadata, new_versions)
-        finally:
-            _CALL.reset(token)
-        call.wall_ms = (time.perf_counter() - t0) * 1e3
-        self.puts.append(call)
-        return out
+        return await self._timed(
+            self.puts,
+            super().aput(config, checkpoint, metadata, new_versions),  # pyright: ignore[reportAttributeAccessIssue] -- the saver it is mixed into
+        )
 
-    async def _put(
+    async def aput_writes(
         self,
         config: RunnableConfig,
-        checkpoint: Checkpoint,
-        metadata: CheckpointMetadata,
-        new_versions: ChannelVersions,
-    ) -> RunnableConfig:
-        return await super().aput(config, checkpoint, metadata, new_versions)  # pyright: ignore[reportAttributeAccessIssue] -- the saver it is mixed into
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        await self._timed(
+            self.write_calls,
+            super().aput_writes(config, writes, task_id, task_path),  # pyright: ignore[reportAttributeAccessIssue] -- the saver it is mixed into
+        )
+
+    async def aget_delta_channel_history(
+        self, *, config: RunnableConfig, channels: Sequence[str]
+    ) -> Mapping[str, DeltaChannelHistory]:
+        return await self._timed(
+            self.history_calls,
+            super().aget_delta_channel_history(config=config, channels=channels),  # pyright: ignore[reportAttributeAccessIssue] -- the saver it is mixed into
+        )
 
 
 class TimedSaver(_Timed, AsyncPostgresSaver):
@@ -849,15 +889,61 @@ class DeltaState(TypedDict):
     messages: Annotated[list[AnyMessage], DeltaChannel(delta_add_messages)]
 
 
-def build_graph(messages: Sequence[BaseMessage], *, delta: bool) -> Any:
+class Workload(NamedTuple):
+    """A graph workload (module docstring): its channel, and what a turn does."""
+
+    delta: bool
+    #: ``Send`` tasks after the reply, each appending one message
+    workers: int = 0
+    #: the reply node stops at an ``interrupt`` that the turn then resumes
+    interrupts: bool = False
+
+    @property
+    def stride(self) -> int:
+        """Messages per turn in :func:`build_conversation`."""
+        return 2 + self.workers
+
+
+SEND_WORKERS = 4
+WORKLOADS: dict[str, Workload] = {
+    "W-graph": Workload(delta=False),
+    "W-delta": Workload(delta=True),
+    "W-send": Workload(delta=False, workers=SEND_WORKERS),
+    "W-send-delta": Workload(delta=True, workers=SEND_WORKERS),
+    "W-interrupt": Workload(delta=False, interrupts=True),
+    "W-interrupt-delta": Workload(delta=True, interrupts=True),
+}
+
+
+def build_graph(
+    messages: Sequence[BaseMessage],
+    *,
+    delta: bool,
+    workers: int = 0,
+    interrupts: bool = False,
+) -> Any:
     def chatbot(state: Any) -> dict[str, Any]:
+        if interrupts:
+            interrupt("reply?")  # returns the resume value on the turn's second invoke
         # The reply follows the thread's own history, so one graph drives many threads.
         return {"messages": [messages[len(state["messages"])]]}
+
+    def fan(state: Any) -> list[Send]:
+        at = len(state["messages"])
+        return [Send("worker", {"at": at + i}) for i in range(workers)]
+
+    def worker(task: Any) -> dict[str, Any]:
+        return {"messages": [messages[task["at"]]]}
 
     builder: Any = StateGraph(DeltaState if delta else PlainState)
     builder.add_node("chatbot", chatbot)
     builder.add_edge(START, "chatbot")
-    builder.add_edge("chatbot", END)
+    if workers:
+        builder.add_node("worker", worker)
+        builder.add_conditional_edges("chatbot", fan, ["worker"])
+        builder.add_edge("worker", END)
+    else:
+        builder.add_edge("chatbot", END)
     return builder
 
 
@@ -866,13 +952,17 @@ async def drive_graph(
     messages: Sequence[BaseMessage],
     n: int,
     thread_id: str,
+    stride: int = 2,
 ) -> list[float]:
-    """*n* turns of one thread; returns the client process CPU of each turn, in ms."""
+    """*n* turns of one thread, each resumed if it stopped at an interrupt; returns
+    the client process CPU of each turn, in ms."""
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
     cpu: list[float] = []
     for t in range(n):
         c0 = time.process_time()
-        await graph.ainvoke({"messages": [messages[2 * t]]}, config)
+        out = await graph.ainvoke({"messages": [messages[stride * t]]}, config)
+        if "__interrupt__" in out:
+            await graph.ainvoke(Command(resume=True), config)
         cpu.append((time.process_time() - c0) * 1e3)
     return cpu
 
@@ -896,6 +986,9 @@ class Result:
     #: over the seeding, in KB.
     step_cpu_ms: list[float] = field(default_factory=list[float])
     peak_rss_kb: int = 0
+    #: ``aput_writes`` and ``aget_delta_channel_history`` while the graph ran
+    writes: list[Call] = field(default_factory=list[Call])
+    histories: list[Call] = field(default_factory=list[Call])
 
 
 def serialized(msgs: Sequence[Any]) -> bytes:
@@ -926,14 +1019,14 @@ async def run_cell(
 
     state_ms: list[float] = []
     rss0 = reset_peak_rss()
+    shape = WORKLOADS[workload]
     async with open_saver(uri, arm) as saver:
         t0 = time.perf_counter()
-        messages = build_conversation(n)
-        graph = build_graph(messages, delta=workload == "W-delta").compile(
-            checkpointer=saver
-        )
-        step_cpu = await drive_graph(graph, messages, n, THREAD_ID)
-        expected = list(messages[: 2 * n])
+        messages = build_conversation(n, shape.workers)
+        graph = build_graph(messages, **shape._asdict()).compile(checkpointer=saver)
+        step_cpu = await drive_graph(graph, messages, n, THREAD_ID, shape.stride)
+        writes, histories = list(saver.write_calls), list(saver.history_calls)
+        expected = list(messages[: shape.stride * n])
         seed_s = time.perf_counter() - t0
         peak_rss_kb = proc_kb("VmHWM") - rss0
 
@@ -976,6 +1069,8 @@ async def run_cell(
         blob_types=blob_types,
         step_cpu_ms=step_cpu,
         peak_rss_kb=peak_rss_kb,
+        writes=writes,
+        histories=histories,
     )
 
 
