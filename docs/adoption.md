@@ -283,23 +283,28 @@ and the [design notes](design/README.md).
 
 ## Behind a connection pooler
 
-The saver is tested against PostgreSQL directly, not through PgBouncer or another pooler. What
-follows is what its code and psycopg's documentation imply for one:
+The integration suite (`tests/integration/test_pgbouncer.py`) runs the saver through PgBouncer
+1.26.1 in transaction mode (`pool_mode = transaction`, `max_prepared_statements = 200`), with
+`setup()` run on a direct connection first. Through the pooler, `aput`, `aput_writes`,
+`aget_tuple`, `alist` and `adelete_thread` pass, and the fence refuses a second run's
+`aput_writes` and `aput` (`ThreadConflictError`). Two clients pass:
 
 - **Pool once.** Where the pooler already keeps the server connections, pass the saver a
-  `psycopg_pool.AsyncNullConnectionPool(DB_URI, kwargs={"autocommit": True}, open=False)`, which
-  opens a connection per operation and keeps none. `setup()` and a put and read on one are tested
-  against PostgreSQL.
+  `psycopg_pool.AsyncNullConnectionPool(DB_URI, kwargs={"autocommit": True, "prepare_threshold": None}, open=False)`,
+  which opens a connection per operation, keeps none and prepares no statement. This is tested.
 - **Prepared statements.** `from_conn_string` and `open_pool` set `prepare_threshold=0`, as
   upstream's `from_conn_string` does, which prepares each statement on first use. In transaction
   mode that needs PgBouncer 1.22 or newer with `max_prepared_statements` above 0 and a libpq from
   PostgreSQL 17 or newer
-  ([psycopg](https://www.psycopg.org/psycopg3/docs/advanced/prepare.html#using-prepared-statements-with-pgbouncer));
-  otherwise pass `conn_kwargs={"prepare_threshold": None}`.
+  ([psycopg](https://www.psycopg.org/psycopg3/docs/advanced/prepare.html#using-prepared-statements-with-pgbouncer)).
+  `from_conn_string`'s defaults are tested through PgBouncer 1.26.1 with such a libpq (the test
+  skips this case on an older one), and fail with `max_prepared_statements = 0`. Not tested:
+  older PgBouncer or libpq; there, pass `conn_kwargs={"prepare_threshold": None}`.
 - **Run `setup()` on a direct connection.** Its migration lock is a session lock
   ([Advisory locks](#advisory-locks)), and in transaction mode the unlock can reach another
-  server connection than the one holding it. Session mode keeps one server connection per client
-  and has neither constraint.
+  server connection than the one holding it. `setup()` through the pooler is not tested. Session
+  mode keeps one server connection per client and has neither constraint; it is not tested
+  either, nor is any pooler other than PgBouncer.
 
 ## Supported versions
 

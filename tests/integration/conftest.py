@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         CheckpointTuple,
     )
     from langgraph.types import StateSnapshot
+    from testcontainers.community.postgres import PostgresContainer
 
 _Read = TypeVar("_Read", "CheckpointTuple", "StateSnapshot")
 
@@ -77,8 +78,8 @@ def without_token(read: _Read) -> _Read:
 
 
 @pytest.fixture(scope="session")
-def postgres_uri() -> Iterator[str]:
-    """Start a throwaway PostgreSQL container once per session; yield a psycopg URI.
+def postgres_container() -> Iterator[PostgresContainer]:
+    """Start a throwaway PostgreSQL container once per session.
 
     The server major comes from ``OPC_POSTGRES_VERSION`` (default ``16``, upstream's
     default); ``.github/workflows/pg-version-matrix.yml`` sets it per cell.
@@ -89,7 +90,13 @@ def postgres_uri() -> Iterator[str]:
 
     version = os.environ.get("OPC_POSTGRES_VERSION", "16")
     with PostgresContainer(f"postgres:{version}") as pg:
-        yield pg.get_connection_url(driver=None)
+        yield pg
+
+
+@pytest.fixture(scope="session")
+def postgres_uri(postgres_container: PostgresContainer) -> str:
+    """A psycopg URI for the session's PostgreSQL container."""
+    return postgres_container.get_connection_url(driver=None)
 
 
 class Statements:

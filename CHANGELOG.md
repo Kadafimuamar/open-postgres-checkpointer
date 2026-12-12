@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The saver is now tested through PgBouncer 1.26.1 in transaction mode, with the null pool and
+  `prepare_threshold=None` that `docs/adoption.md` recommends and with `from_conn_string`'s
+  prepared statements; "Behind a connection pooler" states what is tested and what is not.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
