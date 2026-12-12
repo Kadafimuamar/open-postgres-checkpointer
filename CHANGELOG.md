@@ -6,16 +6,44 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-12
+
 ### Added
 
 - Fence root-namespace `aput_writes` via a per-read claim (`claim_id`, `claim_seq` on
   `opc_thread_head`, migration 9, ADR-0047), so concurrent `Command(resume=...)` runs stopping at
   a subsequent interrupt no longer overwrite each other's pending writes (`ThreadConflictError`).
+- Opt-in extended operations under `open_postgres_checkpointer.ext` (ADR-0044), running on the
+  existing tables and indexes with no schema additions:
+  - `aget_latest_tuples` / `get_latest_tuples` and `aget_channel_values` / `get_channel_values`
+    for batch and single-channel reads.
+  - `afork_thread` / `fork_thread` to fork a thread's lineage from a chosen checkpoint into a new
+    thread ID.
+  - `aget_channel_history` / `get_channel_history` and `ChannelVersion` to read one channel's
+    version history along a thread's lineage (ADR-0034).
+  - `aexport_thread` / `export_thread`, `aimport_thread` / `import_thread`, and `ThreadExport`
+    (`to_bytes()` / `from_bytes()`) for portable thread snapshots across databases.
+- Configurable patch and compression thresholds via `PatchConfig` (and `DEFAULT_PATCH_CONFIG`)
+  plus read-only corpus calibration (`open_postgres_checkpointer.calibrate.calibrate`,
+  `CalibrationReport`, and the `opc-calibrate` CLI; ADR-0045).
 - `asweep_expired` and `sweep_expired` accept `dry_run=True`, which locks and deletes nothing and
   returns a `SweepReport` of how many of the call's first `max_threads` idle threads a sweep would
   delete or skip.
 - `rehydrate_sync()`, a synchronous `rehydrate()` for code with no running event loop. The
   `opc-rehydrate` command runs on it.
+
+### Fixed
+
+- `setup()` clears and restores session `statement_timeout` around migrations (ADR-0046), so
+  long-running `CREATE INDEX CONCURRENTLY` or backfill steps do not abort under a caller's short
+  statement timeout.
+
+### Changed
+
+- Release workflow (`release.yml`) now runs the PostgreSQL 15–18 version matrix before attesting
+  and publishing to PyPI.
+- Added resolver-side 7-day release cooldown (`[tool.uv] exclude-newer = "7 days"`) matching
+  Dependabot's cooldown.
 
 ## [1.0.0] - 2026-12-05
 
