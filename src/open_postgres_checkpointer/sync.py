@@ -206,6 +206,10 @@ class OpenPostgresCheckpointer(BaseCheckpointSaver[str]):
                     with suppress(CheckpointerError, RuntimeError):
                         self._run(agen.aclose())
 
+    def stats(self) -> _aio.SaverStats:
+        """[`AsyncOpenPostgresCheckpointer.stats`][open_postgres_checkpointer.AsyncOpenPostgresCheckpointer.stats]."""
+        return self._saver.stats()
+
     def setup(self) -> None:
         """[`AsyncOpenPostgresCheckpointer.setup`][open_postgres_checkpointer.AsyncOpenPostgresCheckpointer.setup]."""
         self._run(self._saver.setup())

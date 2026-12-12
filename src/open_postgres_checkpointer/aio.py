@@ -237,19 +237,60 @@ class SweepReport:
     """Whether more idle threads were found than the call's ``max_threads``."""
 
 
+@dataclass(frozen=True, slots=True)
+class SaverStats:
+    """What a saver has counted since it was created, from
+    [`stats()`][open_postgres_checkpointer.AsyncOpenPostgresCheckpointer.stats].
+
+    The counters are plain in-process integers, never reset, and shared with every
+    ``with_allowlist`` clone. Each has one writer thread, so no count is lost, but they
+    are read one by one without a lock: a snapshot taken while calls run is not atomic,
+    so two counters may disagree by the calls in flight.
+    """
+
+    base_cache_hits: int
+    """Changed channels whose put found a base held in the base cache."""
+    base_cache_misses: int
+    """Changed channels (not LangGraph's internal ``__*`` channels) whose put found no base
+    held; such a put fetches the parent's full copy when the value is large enough to patch."""
+    base_cache_evictions: int
+    """Bases the base cache pushed out, least recently used first, to stay within
+    ``base_cache_bytes``."""
+    wire_skip_hits: int
+    """Bases an ``aget_tuple`` used from the base cache instead of reading them from the
+    database."""
+    patch_writes: int
+    """Values a put stored as a patch."""
+    full_copy_writes: int
+    """Values a put stored whole: compressed, or exactly as upstream stores them."""
+    thread_conflicts: int
+    """Puts and pending writes refused with
+    [`ThreadConflictError`][open_postgres_checkpointer.ThreadConflictError]."""
+    fk_retries: int
+    """Puts written again as full copies after the database refused a patch whose base
+    was deleted (``ForeignKeyViolation``)."""
+
+
 @dataclass(slots=True)
 class _CodecState:
     """Mutable state shared across a saver and its ``with_allowlist()`` shallow clones.
 
     Sharing this box ensures closing the owning saver, turning patching off after
     ``rehydrate``, and confirming migration heads stay consistent across the owner and
-    every clone, while closing a clone never stops the owning saver's thread.
+    every clone, while closing a clone never stops the owning saver's thread. It also holds
+    the counters ``stats()`` reports beside the base cache's, each written by one thread
+    only (named per field), so none needs a lock.
     """
 
     executor: ThreadPoolExecutor
     closed: bool = False
     patching_off: bool = False
     migrations_checked: bool = False
+    wire_skip_hits: int = 0  # the codec thread
+    patch_writes: int = 0  # the event loop, as are the rest
+    full_copy_writes: int = 0
+    thread_conflicts: int = 0
+    fk_retries: int = 0
 
 
 def _is_cacheable_channel(channel: str) -> bool:
@@ -526,6 +567,23 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
         ):
             yield saver
 
+    def stats(self) -> SaverStats:
+        """This saver's counters since it was created: base cache, wire skips, patch and
+        full-copy writes, fence refusals and foreign-key retries
+        ([`SaverStats`][open_postgres_checkpointer.SaverStats]). A non-atomic snapshot,
+        safe to call from any thread, also after the saver closed."""
+        cache, state = self._base_cache, self._codec_state
+        return SaverStats(
+            base_cache_hits=cache.hits,
+            base_cache_misses=cache.misses,
+            base_cache_evictions=cache.evictions,
+            wire_skip_hits=state.wire_skip_hits,
+            patch_writes=state.patch_writes,
+            full_copy_writes=state.full_copy_writes,
+            thread_conflicts=state.thread_conflicts,
+            fk_retries=state.fk_retries,
+        )
+
     @property
     def _full_copies(self) -> bool:
         """Whether puts write only upstream's rows: by choice, or since `rehydrate`."""
@@ -673,6 +731,9 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
                         base := self._base_cache.get((thread_id, checkpoint_ns, k))
                     ) is not None:
                         cached_bases[k] = base
+                        self._base_cache.hits += 1
+                    elif _is_cacheable_channel(k):
+                        self._base_cache.misses += 1
 
             def dump_and_encode() -> tuple[
                 list[_Value],
@@ -765,6 +826,7 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
             # A base was deleted (a prune, another process) after this writer last saw
             # it; the deferred key refused the patch at commit and nothing was written,
             # the head move included, so the retry meets the fence afresh as full copies.
+            self._codec_state.fk_retries += 1
             for v in values:
                 self._base_cache.drop((thread_id, checkpoint_ns, v.channel))
             if values and not self._full_copies:
@@ -780,6 +842,9 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
                 ]
                 ready_bases = {}
             stored = await self._store(params, retry_encoded)
+        patches = sum(1 for _, e in stored if e.base_version is not None)
+        self._codec_state.patch_writes += patches
+        self._codec_state.full_copy_writes += len(stored) - patches
 
         # 5. Only now, after the commit, do new full copies become bases (the base cache holds
         # only bases the database has): a base the database never stored would make every
@@ -916,6 +981,7 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
                 'effects are lost from the thread; durability="sync" stops a run at its '
                 "refused put. Read the thread again to run on top of the winner."
             )
+            self._codec_state.thread_conflicts += 1
             raise ThreadConflictError(msg)
         inserted = {(r["channel"], r["version"]) for r in rows}
         return [(v, e) for v, e in to_write if (v.channel, v.version) in inserted]
@@ -1027,6 +1093,7 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
                 + f"{head[0]['head_id'] if head else None!r}). Read the thread again "
                 + "to run on top of the winner."
             )
+            self._codec_state.thread_conflicts += 1
             raise ThreadConflictError(msg)
 
     def _turn_patching_off(self) -> None:
@@ -1930,6 +1997,11 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
                     )
                 ) is not None:
                     primed.append(((t_id, ns, channel), base))
+        # Only aget_tuple passes cached_bases, always on the codec thread: ext calls this on
+        # other threads, so the guard keeps the counter's one writer. Reached only when no
+        # skipped base turned out stale.
+        if cached_bases:
+            self._codec_state.wire_skip_hits += len(skipped_bases)
         return tuples, primed
 
     async def aget_delta_channel_history(

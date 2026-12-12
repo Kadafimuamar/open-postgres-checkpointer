@@ -474,7 +474,9 @@ class BaseCache:
     Holds base bytes (via raw-prefix ``ZstdDict``) only, never compressors. ``held`` counts
     the bytes held; when it passes ``bound``, the least recently used bases go first.
     Neither a base larger than ``bound`` (so ``bound`` is a real limit) nor one below
-    ``min_base_bytes`` is held at all. Used from the event loop only.
+    ``min_base_bytes`` is held at all. Used from the event loop only, which is also the one
+    thread that writes the ``hits``, ``misses`` and ``evictions`` counters, so they need no
+    lock.
     """
 
     def __init__(self, bound: int, *, min_base_bytes: int) -> None:
@@ -484,6 +486,9 @@ class BaseCache:
         self.bound = bound
         self._min_base_bytes = min_base_bytes
         self.held = 0
+        self.hits = 0
+        self.misses = 0
+        self.evictions = 0
         self._bases: OrderedDict[ChannelKey, Base] = OrderedDict()
         # O(1) lookup of cached bases per (thread_id, checkpoint_ns) for warm reads.
         self._by_scope: dict[tuple[str, str], dict[str, Base]] = {}
@@ -513,6 +518,7 @@ class BaseCache:
             old_key, old = self._bases.popitem(last=False)
             self._remove_scope_key(old_key)
             self.held -= old.raw_len
+            self.evictions += 1
 
     def drop(self, key: ChannelKey) -> None:
         """Forget the base held for ``key``, if any."""

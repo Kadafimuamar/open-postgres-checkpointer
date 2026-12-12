@@ -384,6 +384,21 @@ def test_the_cache_evicts_the_least_recently_used_base_past_its_bound() -> None:
     assert cache.held == 2 * size
 
 
+def test_the_cache_counts_only_bound_evictions() -> None:
+    size = MIN_COMPRESS_BYTES
+    cache = BaseCache(bound=2 * size + size // 2, min_base_bytes=MIN_COMPRESS_BYTES)
+    cache.put(("t", "", "a"), Base.from_raw("1", b"a" * size, 10))
+    cache.put(("t", "", "a"), Base.from_raw("2", b"a" * size, 10))  # a replacement
+    cache.drop(("t", "", "a"))  # a drop
+    cache.put(("t", "", "b"), Base.from_raw("1", b"b" * size, 10))
+    cache.put(("t", "", "c"), Base.from_raw("1", b"c" * size, 10))
+    assert cache.evictions == 0
+
+    cache.put(("t", "", "d"), Base.from_raw("1", b"d" * size, 10))
+
+    assert cache.evictions == 1
+
+
 def test_the_cache_refuses_a_negative_bound() -> None:
     with pytest.raises(ValueError, match="non-negative"):
         BaseCache(bound=-1, min_base_bytes=MIN_COMPRESS_BYTES)
