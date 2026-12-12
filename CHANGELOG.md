@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `asweep_expired` and `sweep_expired` run every thread's transaction on one pooled connection
+  instead of checking one out per thread, still one transaction per thread; a call with no
+  candidates checks out only the one that picks them.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

@@ -1427,37 +1427,40 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
             return SweepReport(
                 swept=len(candidates) - skipped, skipped=skipped, failed=0, more=more
             )
-        # 2. Delete each in its own transaction.
+        if not candidates:
+            return SweepReport(swept=0, skipped=0, failed=0, more=False)
+        # 2. Delete each in its own transaction, all on one connection: a failed
+        # thread's transaction rolls back and leaves the connection idle for the next.
         skipped = failed = 0
         swept: set[str] = set()
-        for candidate in candidates:
-            # the candidate's thread_id and seq, which the lock re-checks; never the
-            # pre-lock has_newer_root, as the delete decides in its own snapshot
-            params = {
-                "thread_id": candidate["thread_id"],
-                "seq": candidate["seq"],
-                "idle_for": idle_for,
-            }
-            deleted = False
-            try:
-                async with (
-                    self._connection() as conn,
-                    conn.transaction(),
-                    conn.cursor(row_factory=tuple_row) as cur,
-                ):
-                    await cur.execute(_sql.SWEEP_LOCK_SQL, params)
-                    # no row: a put holds the head row, or the thread changed since
-                    # it was picked
-                    if await cur.fetchone() is not None:
-                        await cur.execute(_sql.SWEEP_DELETE_SQL, params)
-                        (deleted,) = cast("tuple[bool]", await cur.fetchone())
-            except (ForeignKeyViolation, SerializationFailure):
-                failed += 1
-                continue
-            if deleted:
-                swept.add(candidate["thread_id"])
-            else:
-                skipped += 1
+        async with self._connection() as conn:
+            for candidate in candidates:
+                # the candidate's thread_id and seq, which the lock re-checks; never the
+                # pre-lock has_newer_root, as the delete decides in its own snapshot
+                params = {
+                    "thread_id": candidate["thread_id"],
+                    "seq": candidate["seq"],
+                    "idle_for": idle_for,
+                }
+                deleted = False
+                try:
+                    async with (
+                        conn.transaction(),
+                        conn.cursor(row_factory=tuple_row) as cur,
+                    ):
+                        await cur.execute(_sql.SWEEP_LOCK_SQL, params)
+                        # no row: a put holds the head row, or the thread changed since
+                        # it was picked
+                        if await cur.fetchone() is not None:
+                            await cur.execute(_sql.SWEEP_DELETE_SQL, params)
+                            (deleted,) = cast("tuple[bool]", await cur.fetchone())
+                except (ForeignKeyViolation, SerializationFailure):
+                    failed += 1
+                    continue
+                if deleted:
+                    swept.add(candidate["thread_id"])
+                else:
+                    skipped += 1
         # 3. Drop the swept threads' cached bases, in one scan of the cache. A base of
         # a swept thread held meanwhile is safe, as aput retries a patch whose base is
         # gone.

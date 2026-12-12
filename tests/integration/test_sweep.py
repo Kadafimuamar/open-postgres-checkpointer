@@ -558,6 +558,22 @@ async def test_a_sweep_taking_exactly_max_threads_says_none_are_waiting(
     assert report == SweepReport(swept=n, skipped=0, failed=0, more=False)
 
 
+@pytest.mark.parametrize(("threads", "checkouts"), [(0, 1), (3, 2)])
+async def test_a_sweep_checks_out_one_connection_for_all_its_threads(
+    racing: Racing, threads: int, checkouts: int
+) -> None:
+    """One checkout picks the candidates and one more serves every thread's
+    transaction, however many threads there are; none when there are none."""
+    for i in range(threads):
+        await put_checkpoint(racing, config(f"t{i}"), "01")
+    before = racing.pool.get_stats().get("requests_num", 0)
+
+    report = await racing.asweep_expired(timedelta(0))
+
+    assert report == SweepReport(swept=threads, skipped=0, failed=0, more=False)
+    assert racing.pool.get_stats().get("requests_num", 0) - before == checkouts
+
+
 @pytest.mark.parametrize(
     "builder",
     [_subgraph_graph(), big_graph()],
