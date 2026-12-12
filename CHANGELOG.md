@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `aget_latest_tuples` / `get_latest_tuples` now hand out the same 4-element fence token as
+  `aget_tuple` on the root namespace (ADR-0047), so an `aput_writes` from one of their configs is
+  fenced instead of unfenced. Each read mints a new claim id, so compare tuples from two reads
+  without `__opc_head`.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
