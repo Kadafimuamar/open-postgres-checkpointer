@@ -164,17 +164,19 @@ Both live in one row per thread, `opc_thread_head`, keyed by `thread_id`: the ro
 checkpoint id, a generation drawn from one global sequence, and the time of the last write on the
 database's clock ([fence and expiry design](design/fence-and-expiry.md)).
 
-- **Fence.** Every read puts a token `[thread_id, generation, checkpoint_id]` in the returned
-  configs ([ADR-0018](adr/0018-fence-token.md)). A root `put` that carries a token is admitted only
+- **Fence.** Every root read puts a token `[thread_id, generation, checkpoint_id]` in the
+  returned configs ([ADR-0018](adr/0018-fence-token.md)); `aget_tuple` appends a per-read
+  `read_id`, while `alist` keeps the three-element shape, which does not fence `aput_writes`
+  ([ADR-0047](adr/0047-fence-aput-writes.md)). A root `put` that carries a token is admitted only
   forward from the head, from the read when nothing of ours wrote since (both only onto a parent
   that still exists), idempotently, or as a thread's first write; a `put` without a token is
   admitted. A refused `put` writes nothing and
   raises `ThreadConflictError` ([ADR-0017](adr/0017-fence-scope.md)). The check runs inside the
-  `put` statement, so `put` stays one round trip. A root `aput_writes` carrying an `aget_tuple`
-  token is fenced by a per-read claim on the head row: the run's first write claims the head
+  `put` statement, so `put` stays one round trip. A root `aput_writes` carrying a `read_id`
+  is fenced by a per-read claim on the head row: the run's first write claims the head
   generation, later writes of the same run (parallel `Send` tasks included) stay admitted, and a
   concurrent run's write is refused with `ThreadConflictError`, still in one statement
-  ([ADR-0047](adr/0047-fence-aput-writes.md)). Subgraph writes and writes without such a token
+  ([ADR-0047](adr/0047-fence-aput-writes.md)). Subgraph writes and writes without a `read_id`
   stay unfenced, and the fence is optimistic: a losing run's nodes may already have run, so
   serialize side-effecting resumes per `thread_id` above the checkpointer
   ([fence and expiry design §2.4](design/fence-and-expiry.md#24-what-the-fence-does-not-cover)).

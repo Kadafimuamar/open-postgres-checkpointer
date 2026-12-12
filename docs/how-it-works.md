@@ -33,7 +33,7 @@ weaknesses.
 | **3. One saver-wide `asyncio.Lock` serializes all traffic** — `_cursor()` holds a single lock even on an `AsyncConnectionPool`. | Concurrency collapses to 1 DB operation at a time per saver; one 50 MB put stalls tiny threads behind it (**2,968 ms** p95 vs. **764 ms** with ours). | Completely **lock-free** across threads and coroutines, using one pooled autocommit connection per call (**1.5×–1.7×** higher turns/s at 8–32 concurrent threads; **2.0×–2.3×** faster on 100-thread bursts). |
 | **4. Multi-statement, non-atomic writes** — `aput` issues `executemany` for blobs then a separate checkpoint `INSERT`; `AsyncPipeline` is forbidden on pools. | Extra network round trips per step, partial-write windows on failure, and hex-escaped `bytea` overhead. | Fuses fence check, blob inserts, patch side rows, checkpoint upsert, and head update into **one atomic SQL statement** using binary `bytea[]` arrays (`unnest`). Same for `aput_writes`. |
 | **5. Redundant blob reads in `alist`** — `SELECT_SQL` aggregates `checkpoint_blobs` inside a correlated subquery per checkpoint row. | An unchanged 1 MB channel referenced by 50 checkpoints is transferred and deserialized 50 times. | Deduplicates `(thread_id, checkpoint_ns, channel, version)` across each 100-row page in SQL (`SELECT DISTINCT`) and decodes shared values **once per page**. |
-| **6. No concurrent-run protection (silent thread forks)** — two overlapping `ainvoke` calls on one `thread_id` both commit and interleave. | Double-clicks, webhook retries, or worker timeouts silently fork and corrupt conversation history. | Built-in **optimistic second-writer fence** (`opc_thread_head` + `__opc_head` token) checked inside `PUT_SQL`. The losing run writes nothing and raises `ThreadConflictError`. |
+| **6. No concurrent-run protection (silent thread forks)** — two overlapping `ainvoke` calls on one `thread_id` both commit and interleave. | Double-clicks, webhook retries, or worker timeouts silently fork and corrupt conversation history. | Built-in **optimistic second-writer fence** (`opc_thread_head` + `__opc_head` token) checked inside `PUT_SQL` and, for root pending writes, inside the `aput_writes` statement. The losing run writes nothing and raises `ThreadConflictError`. |
 | **7. Missing operational & lifecycle primitives** — no thinning (`keep_last`), no `delete_for_runs`, no idle-thread expiry, no `copy_thread`, no thread listing, no concurrency-safe `setup()`. | Teams build fragile ad-hoc SQL jobs that race live runs or accidentally break `DeltaChannel` replay. | Ships `aprune(..., keep_last=N)`, `adelete_for_runs`, `asweep_expired`, `acopy_thread`, `alist_threads` (with partial index), and advisory-locked `setup()`. |
 | **8. Event-loop blocking & thread-pool allocator bloat** — `_load_blobs` runs synchronously on the event loop; writes fan out over Python's default thread pool. | Deserializing large channels stalls all async tasks; multi-thread allocations fragment glibc arenas. | Runs all serde, zstd compression, patching, and decoding on **one dedicated codec thread** per saver (`opc-codec`). |
 | **9. Uncompressed pending writes** — task outputs in `checkpoint_writes` are stored raw. | Fan-out workflows (e.g., 50 `Send` workers) spend 69–74% of total disk on uncompressed writes. | Compresses pending writes ≥ 256 B with zstd (`opc:zstd:`) when smaller, cutting fan-out write storage by up to **22%**. |
@@ -477,16 +477,27 @@ to application-level hope.
 - **Mechanism:** Every root-namespace read (`aget_tuple` and `alist`) reads `opc_thread_head.seq`
   in the same SQL query and embeds an opaque token `["<thread_id>", <seq>, "<checkpoint_id>"]`
   under `configurable["__opc_head"]` (the `__` prefix keeps LangGraph from persisting it into
-  checkpoint metadata).
+  checkpoint metadata). `aget_tuple` appends a random per-read `read_id`, which LangGraph passes
+  to every `aput_writes` and `aput` of the run; `alist` keeps the three-element shape
+  ([ADR-0047](adr/0047-fence-aput-writes.md)).
 - **Admission inside `PUT_SQL`:** A root-namespace `aput` carrying a token is admitted atomically
   inside `PUT_SQL` only if:
   1. **Idempotent retry:** `head_id = checkpoint_id` (retried put leaves `seq` unchanged); or
-  2. **Forward continuation:** `head_id = parent_checkpoint_id` and that parent exists; or
-  3. **Deliberate branch / time travel from the read:** `seq = token_seq`,
+  2. **Forward continuation:** `head_id = parent_checkpoint_id`, that parent exists, and no other
+     run holds an active `aput_writes` claim; or
+  3. **Deliberate branch / time travel from the read:** `seq = token_seq` (or this run's own
+     `aput_writes` claimed the head first: `claim_id = read_id` and `claim_seq = -seq`),
      `parent_checkpoint_id = token_at`, and that parent exists (nothing of ours moved the head since
      the read); or
   4. **First write on an adopted / new thread:** no head row exists, `token_seq = 0`,
      `parent_checkpoint_id = token_at`, and parent exists.
+- **Admission inside the `aput_writes` statement:** A root-namespace write carrying a `read_id`
+  is admitted only if its run already holds the claim (`claim_id = read_id` and
+  `abs(claim_seq) = seq`), or it is the run's first write and claims the head:
+  `seq = token_seq` and `token_at` still exists, or no head row exists and `token_seq = 0`. A
+  claim advances `seq`, so a concurrent run that read the same head is refused at its next write
+  or put. Writes
+  without a `read_id` and subgraph writes are not fenced.
 - Under `READ COMMITTED`, two racing runs both try to update the same `opc_thread_head` row: the
   second writer blocks on the first's row lock, re-evaluates the `WHERE` predicate against the newly
   committed head, fails, writes **zero** blobs/checkpoints, and raises `ThreadConflictError`
@@ -523,8 +534,9 @@ to application-level hope.
   [ADR-0040](adr/0040-listing-index-tie-breaker.md)).
 - **Idle-thread expiry (`asweep_expired`):** Finds threads whose `opc_thread_head.touched_at` is
   older than `idle_for` on the database clock, locks each candidate in its own `READ COMMITTED`
-  transaction with `FOR UPDATE SKIP LOCKED` (never blocking active puts; `aput_writes` and subgraph
-  puts take `FOR KEY SHARE` on the head row so they cannot race a sweep), and in a second statement
+  transaction with `FOR UPDATE SKIP LOCKED` (never blocking active puts; subgraph puts and writes,
+  and root writes without a `read_id`, take `FOR KEY SHARE` on the head row so they cannot race a
+  sweep, while a fenced root write updates the row's claim), and in a second statement
   (a fresh snapshot!) checks whether any newer root checkpoint exists (e.g., written by upstream
   during a rolling deploy) before deleting all four tables atomically.
 - **Thread cloning (`acopy_thread`):** Acquires a per-target transaction advisory lock

@@ -76,6 +76,10 @@ joined into the existing statement) and add to `configurable`, for root namespac
 - `config`: `__opc_head = '["<thread_id>", <seq>, "<checkpoint_id>"]'`
 - `parent_config`: the same with the parent's id (U2: `__copy__` reaches the check only this way).
 
+Since [ADR-0047](../adr/0047-fence-aput-writes.md), `aget_tuple` appends a fourth element, a random
+per-read `read_id` (`'["<thread_id>", <seq>, "<checkpoint_id>", "<read_id>"]'`), which fences root
+`aput_writes`; `alist` keeps the three-element shape above, which does not.
+
 `seq` is 0 when the thread has no row (an adopted thread upstream wrote). The `__` prefix keeps it
 out of checkpoint metadata (`langgraph/checkpoint/base/__init__.py:798`), as attempt 1 found. The
 value is an opaque string so it survives JSON and msgpack round trips. A token whose thread does not
