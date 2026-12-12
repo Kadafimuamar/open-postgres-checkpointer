@@ -170,9 +170,13 @@ database's clock ([fence and expiry design](design/fence-and-expiry.md)).
   that still exists), idempotently, or as a thread's first write; a `put` without a token is
   admitted. A refused `put` writes nothing and
   raises `ThreadConflictError` ([ADR-0017](adr/0017-fence-scope.md)). The check runs inside the
-  `put` statement, so `put` stays one round trip. `aput_writes` is not fenced: two concurrent
-  resumes from an interrupt that both stop at another interrupt without writing a checkpoint are
-  not refused — serialize resumes per `thread_id` above the checkpointer
+  `put` statement, so `put` stays one round trip. A root `aput_writes` carrying an `aget_tuple`
+  token is fenced by a per-read claim on the head row: the run's first write claims the head
+  generation, later writes of the same run (parallel `Send` tasks included) stay admitted, and a
+  concurrent run's write is refused with `ThreadConflictError`, still in one statement
+  ([ADR-0047](adr/0047-fence-aput-writes.md)). Subgraph writes and writes without such a token
+  stay unfenced, and the fence is optimistic: a losing run's nodes may already have run, so
+  serialize side-effecting resumes per `thread_id` above the checkpointer
   ([fence and expiry design §2.4](design/fence-and-expiry.md#24-what-the-fence-does-not-cover)).
 - **Expiry.** `asweep_expired(idle_for=…)` deletes whole threads idle longer than `idle_for` on the
   database clock, re-checking each against the checkpoint table before it deletes, so a thread

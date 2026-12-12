@@ -330,7 +330,7 @@ What the saver stores beside upstream's rows:
   generation, for `ThreadConflictError` and expiry. The partial index
   `opc_checkpoints_root_latest` on `checkpoints` serves thread listing.
 - **Migration ledger.** Our tables come from our own migrations, recorded in `opc_migrations`
-  (version 8 in this release). Upstream's ledger, `checkpoint_migrations`, records only
+  (version 9 in this release). Upstream's ledger, `checkpoint_migrations`, records only
   upstream's migrations.
 
 **What a version promises.** From 1.0.0 on, the stored format (the type tags, the frames and

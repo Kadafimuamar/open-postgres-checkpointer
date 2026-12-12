@@ -89,7 +89,7 @@ record three earlier decisions that had no number. The design and its current st
 | [0031](0031-patch-floor.md) | A floor below which values are never patched | Superseded by [ADR-0045](0045-configurable-patch-thresholds-and-calibration.md) |
 | [0032](0032-base-cache-default.md) | The base cache stays at 64 MiB | Accepted |
 | [0033](0033-cross-namespace-bases.md) | Cross-namespace bases, deferred | Accepted |
-| [0034](0034-channel-history-to-build.md) | History of one channel, to be built | Accepted (not yet implemented) |
+| [0034](0034-channel-history-to-build.md) | History of one channel, to be built | Accepted |
 | [0035](0035-concurrency-bar.md) | The concurrency bar compares with upstream | Accepted |
 | [0036](0036-compressed-pending-writes.md) | Compressed pending writes | Accepted |
 | [0037](0037-patches-on-by-default.md) | Patch storage is on by default; rollback is a command | Accepted |
