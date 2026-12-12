@@ -149,7 +149,7 @@ written under the earlier 2^27 limit have smaller windows and still decode.
   base larger than the bound is not held. Default bound: 64 MiB per saver (`base_cache_bytes`; `inferred` from `DEFAULT_BASE_CACHE_BYTES` in `aio.py`).
 - Serialized bytes are not kept after a `put` returns, except as a base inside the bound. (The
   prototype kept every put's serialized values, which held most of its resident growth.)
-- Serializing, compressing, patching and decoding run on **one thread per saver**, never on the
+- On the base saver's paths, serializing, compressing, patching and decoding run on **one thread per saver**, never on the
   event loop and never across a pool of threads. With glibc, each thread that allocates gets its
   own arena; zstd's short-lived buffers spread over many arenas are what the process keeps.
 - The saver never changes allocator settings ([ADR-0011](../adr/0011-allocator-settings.md)). An operator who needs the
