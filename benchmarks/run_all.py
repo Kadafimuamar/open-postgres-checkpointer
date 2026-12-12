@@ -83,13 +83,15 @@ CASES: dict[str, Case] = {
         "four_arm.py",
         ("--ns", "100", "--reps", "2", "--ks", "1,8", "--conc-steps", "25"),
         _HOUR,
-        "a 100-turn chat thread, then 1 and 8 threads at once on one saver",
+        "a 100-turn chat thread, its Send and interrupt shapes, then 1 and 8 threads"
+        " at once on one saver; the sync savers",
     ),
     "four-arm": Case(
         "four_arm.py",
         (),
         4 * _HOUR,
-        "a 400-turn chat thread x3, then 1, 8 and 32 threads at once on one saver",
+        "a 400-turn chat thread x3, its Send and interrupt shapes, then 1, 8 and 32"
+        " threads at once on one saver; the sync savers",
     ),
     "core": Case(
         "core_set.py",
@@ -635,9 +637,10 @@ def _human_table(records: list[RunRecord]) -> None:
 
 # ───────────────────────────────────────────────────────────────── summary
 
-#: The latency cells a summary pools: the whole metric or one repetition of it.
-_PUT = re.compile(r"aput_ms(:rep\d+)?")
-_GET = re.compile(r"aget_tuple_ms(:rep\d+)?")
+#: The latency cells a summary pools: the whole metric or one repetition of it, of the
+#: async savers' aput/aget_tuple or the sync savers' put/get_tuple.
+_PUT = re.compile(r"a?put_ms(:rep\d+)?")
+_GET = re.compile(r"a?get_tuple_ms(:rep\d+)?")
 
 
 @dataclass
@@ -676,7 +679,8 @@ def summary(cells_path: Path) -> list[str]:
 
     Disk is the stored (used) bytes above the arm's empty schema where the harness
     recorded them, falling back to bytes with free space or the empty schema left in;
-    ratios are against the ``upstream`` arm of the same workload.
+    ratios are against the ``upstream`` arm of the same workload (``upstream sync`` for
+    the sync savers).
     """
     if not cells_path.exists():
         return []
@@ -724,7 +728,7 @@ def summary(cells_path: Path) -> list[str]:
         }
         if not shown:
             continue
-        ref = rows.get("upstream")
+        ref = rows.get("upstream") or rows.get("upstream sync")
         ref_put = _stats.quantile(ref.put, 0.5) if ref and ref.put else None
         out += [f"{workload}  n={n}", head]
         for arm, r in shown.items():

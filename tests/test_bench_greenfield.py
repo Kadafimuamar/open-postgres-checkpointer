@@ -97,6 +97,38 @@ def test_core_saver_overrides_name_methods_its_base_still_has() -> None:
         ), name
 
 
+@pytest.mark.parametrize("workload", list(gf.WORKLOADS))
+def test_a_workload_round_trips_and_times_its_writes_and_history_reads(
+    workload: str,
+) -> None:
+    """Each shape runs as its name says (workers' writes, a resumed interrupt), and the
+    timing mixin records every ``aput_writes`` and delta history read the graph makes."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    class Timed(gf._Timed, InMemorySaver):
+        pass
+
+    shape, n = gf.WORKLOADS[workload], 3
+    saver = Timed()
+    saver.instrument()
+    messages = gf.build_conversation(n, shape.workers)
+    graph = gf.build_graph(messages, **shape._asdict()).compile(checkpointer=saver)
+
+    async def drive() -> Any:
+        await gf.drive_graph(graph, messages, n, "t", shape.stride)
+        return await graph.aget_state(gf.thread_config("t"))
+
+    reads = len(saver.history_calls)
+    snap = asyncio.run(drive())
+    assert gf.serialized(snap.values["messages"]) == gf.serialized(messages)
+    # per turn: the input and the reply, each worker, and an interrupt and its resume
+    assert len(saver.write_calls) == n * (2 + shape.workers + 2 * shape.interrupts)
+    invokes = n * (2 if shape.interrupts else 1)
+    # the first invoke has no checkpoint to read; aget_state reads once more
+    assert len(saver.history_calls) - reads == (invokes if shape.delta else 0)
+    assert saver.puts
+
+
 def test_a_database_tag_names_every_benchmark_database_apart() -> None:
     """``run_all.py --jobs`` runs harnesses on one server; without the tag two of them
     would drop and recreate each other's databases mid-run."""
