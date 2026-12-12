@@ -6,8 +6,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/adoption.md` notes the saver's exposure to upstream's beta delta-history API and the
+  `langgraph-checkpoint` upper bound, what guards against drift, and what is still undecided.
+
 ### Fixed
 
+- `aimport_thread` / `import_thread` with an empty bundle now raises `ValueError` when the
+  destination thread already has rows, as documented. It returned the destination ID without
+  checking it.
 - `aget_latest_tuples` / `get_latest_tuples` now hand out the same 4-element fence token as
   `aget_tuple` on the root namespace (ADR-0047), so an `aput_writes` from one of their configs is
   fenced instead of unfenced. Each read mints a new claim id, so compare tuples from two reads

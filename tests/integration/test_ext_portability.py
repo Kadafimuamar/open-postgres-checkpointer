@@ -15,6 +15,7 @@ from open_postgres_checkpointer import (
     OpenPostgresCheckpointer,
 )
 from open_postgres_checkpointer.ext import (
+    EXPORT_FORMAT_VERSION,
     ThreadExport,
     aexport_thread,
     aimport_thread,
@@ -159,6 +160,42 @@ async def test_import_refuses_occupied_target(
     with pytest.raises(ValueError, match="already exists"):
         await aimport_thread(saver, bundle, target_thread_id="dst")
     assert await counts(db, "dst") == before
+
+
+_EMPTY_BUNDLE = ThreadExport(
+    format_version=EXPORT_FORMAT_VERSION,
+    thread_id="source",
+    checkpoints=(),
+    blobs=(),
+    writes=(),
+)
+_HEADS = "SELECT thread_id, head_id, seq FROM opc_thread_head ORDER BY thread_id"
+
+
+async def test_importing_an_empty_bundle_refuses_an_occupied_target_and_writes_nothing(
+    saver: AsyncOpenPostgresCheckpointer, db: str
+) -> None:
+    app = big_graph().compile(checkpointer=saver)
+    await run_turns(app, "dst", 1)
+    before = await counts(db, "dst")
+    heads_before = await fetch(db, _HEADS)
+
+    with pytest.raises(ValueError, match="already exists"):
+        await aimport_thread(saver, _EMPTY_BUNDLE, target_thread_id="dst")
+
+    assert await counts(db, "dst") == before
+    assert await fetch(db, _HEADS) == heads_before
+
+
+@pytest.mark.parametrize("target", [None, "elsewhere", ""])
+async def test_importing_an_empty_bundle_onto_an_empty_target_writes_nothing_and_names_it(
+    saver: AsyncOpenPostgresCheckpointer, db: str, target: str | None
+) -> None:
+    dest = await aimport_thread(saver, _EMPTY_BUNDLE, target_thread_id=target)
+
+    assert dest == ("source" if target is None else target)
+    assert not any((await counts(db, dest)).values())
+    assert await fetch(db, _HEADS) == []
 
 
 async def test_import_takes_the_sparse_threads_the_saver_writes(
