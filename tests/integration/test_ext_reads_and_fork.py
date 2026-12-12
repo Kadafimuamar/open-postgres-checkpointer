@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import json
+import threading
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
@@ -13,14 +15,18 @@ from open_postgres_checkpointer import (
     AsyncOpenPostgresCheckpointer,
     CheckpointerError,
     OpenPostgresCheckpointer,
+    ThreadConflictError,
 )
+from open_postgres_checkpointer.aio import HEAD_TOKEN_KEY
 from open_postgres_checkpointer.ext import (
+    aexport_thread,
     afork_thread,
     aget_channel_values,
     aget_latest_tuples,
     fork_thread,
     get_channel_values,
     get_latest_tuples,
+    portability,
 )
 from open_postgres_checkpointer.rehydrate import rehydrate
 
@@ -38,6 +44,9 @@ from ._lifecycle import (
     run_turns,
 )
 from .conftest import _Chat, _chat_graph, _DeltaChat, _subgraph_graph, without_token
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
 
 pytestmark = pytest.mark.integration
 
@@ -100,6 +109,73 @@ async def test_aget_latest_tuples_reads_non_root_namespace(
 
     assert list(got) == ["t1"]
     assert got["t1"].checkpoint["channel_values"] == {"x": 2}
+    assert HEAD_TOKEN_KEY not in got["t1"].config.get("configurable", {})
+
+
+async def test_aget_latest_tuples_root_tokens_carry_a_claim_that_fences_aput_writes(
+    saver: AsyncOpenPostgresCheckpointer,
+) -> None:
+    await put_values(saver, "t1", "01", {"n": 1})
+    await put_values(saver, "t2", "01", {"n": 2})
+
+    read_a = await aget_latest_tuples(saver, ["t1", "t2"])
+    read_b = await aget_latest_tuples(saver, ["t1"])
+
+    tokens = {
+        tid: json.loads(t.config.get("configurable", {})[HEAD_TOKEN_KEY])
+        for tid, t in read_a.items()
+    }
+    assert [len(tok) for tok in tokens.values()] == [4, 4]
+    # each thread in one page gets its own read id
+    assert tokens["t1"][3] != tokens["t2"][3]
+    # as with two aget_tuple reads (ADR-0047), the first read's claim fences the second
+    await saver.aput_writes(read_a["t1"].config, [("m", "a")], "task-a")
+    with pytest.raises(ThreadConflictError):
+        await saver.aput_writes(read_b["t1"].config, [("m", "b")], "task-b")
+
+
+@pytest.mark.parametrize(
+    ("owner", "name", "read", "arg"),
+    [
+        pytest.param(
+            portability, "_build_export", aexport_thread, "bulk", id="aexport_thread"
+        ),
+        pytest.param(
+            AsyncOpenPostgresCheckpointer,
+            "_load_page",
+            aget_latest_tuples,
+            ["bulk"],
+            id="aget_latest_tuples",
+        ),
+    ],
+)
+async def test_a_put_is_not_held_behind_a_bulk_ext_decode(
+    saver: AsyncOpenPostgresCheckpointer,
+    monkeypatch: pytest.MonkeyPatch,
+    owner: object,
+    name: str,
+    read: Callable[[AsyncOpenPostgresCheckpointer, Any], Coroutine[Any, Any, object]],
+    arg: Any,
+) -> None:
+    await put_values(saver, "bulk", "01", {"big": ["a" * 2048]})
+    decoding = threading.Event()
+    release = threading.Event()
+    decode = getattr(owner, name)
+
+    def parked_decode(*args: Any, **kwargs: Any) -> Any:
+        decoding.set()
+        release.wait(30)
+        return decode(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, parked_decode)
+    bulk = asyncio.create_task(read(saver, arg))
+    try:
+        assert await asyncio.to_thread(decoding.wait, 30)
+        # On the codec thread this put's serialize step would wait for the parked decode.
+        await asyncio.wait_for(put_values(saver, "other", "01", {"big": ["b"]}), 10)
+    finally:
+        release.set()
+    assert await bulk
 
 
 # ── aget_channel_values ─────────────────────────────────────────────────────────────────
@@ -590,7 +666,10 @@ async def test_get_latest_tuples_sync_parity(db: str) -> None:
             await aget_latest_tuples(async_saver, ["t1", "t2"], checkpoint_ns=sub_ns),
         ]
 
-    assert got == want
+    # every read mints its own claim id (ADR-0047), so compare without the token
+    assert [{k: without_token(v) for k, v in g.items()} for g in got] == [
+        {k: without_token(v) for k, v in w.items()} for w in want
+    ]
     assert [list(g) for g in got] == [["t2", "t1"], ["t1"]]
 
 

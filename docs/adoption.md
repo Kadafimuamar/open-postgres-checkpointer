@@ -283,23 +283,28 @@ and the [design notes](design/README.md).
 
 ## Behind a connection pooler
 
-The saver is tested against PostgreSQL directly, not through PgBouncer or another pooler. What
-follows is what its code and psycopg's documentation imply for one:
+The integration suite (`tests/integration/test_pgbouncer.py`) runs the saver through PgBouncer
+1.26.1 in transaction mode (`pool_mode = transaction`, `max_prepared_statements = 200`), with
+`setup()` run on a direct connection first. Through the pooler, `aput`, `aput_writes`,
+`aget_tuple`, `alist` and `adelete_thread` pass, and the fence refuses a second run's
+`aput_writes` and `aput` (`ThreadConflictError`). Two clients pass:
 
 - **Pool once.** Where the pooler already keeps the server connections, pass the saver a
-  `psycopg_pool.AsyncNullConnectionPool(DB_URI, kwargs={"autocommit": True}, open=False)`, which
-  opens a connection per operation and keeps none. `setup()` and a put and read on one are tested
-  against PostgreSQL.
+  `psycopg_pool.AsyncNullConnectionPool(DB_URI, kwargs={"autocommit": True, "prepare_threshold": None}, open=False)`,
+  which opens a connection per operation, keeps none and prepares no statement. This is tested.
 - **Prepared statements.** `from_conn_string` and `open_pool` set `prepare_threshold=0`, as
   upstream's `from_conn_string` does, which prepares each statement on first use. In transaction
   mode that needs PgBouncer 1.22 or newer with `max_prepared_statements` above 0 and a libpq from
   PostgreSQL 17 or newer
-  ([psycopg](https://www.psycopg.org/psycopg3/docs/advanced/prepare.html#using-prepared-statements-with-pgbouncer));
-  otherwise pass `conn_kwargs={"prepare_threshold": None}`.
+  ([psycopg](https://www.psycopg.org/psycopg3/docs/advanced/prepare.html#using-prepared-statements-with-pgbouncer)).
+  `from_conn_string`'s defaults are tested through PgBouncer 1.26.1 with such a libpq (the test
+  skips this case on an older one), and fail with `max_prepared_statements = 0`. Not tested:
+  older PgBouncer or libpq; there, pass `conn_kwargs={"prepare_threshold": None}`.
 - **Run `setup()` on a direct connection.** Its migration lock is a session lock
   ([Advisory locks](#advisory-locks)), and in transaction mode the unlock can reach another
-  server connection than the one holding it. Session mode keeps one server connection per client
-  and has neither constraint.
+  server connection than the one holding it. `setup()` through the pooler is not tested. Session
+  mode keeps one server connection per client and has neither constraint; it is not tested
+  either, nor is any pooler other than PgBouncer.
 
 ## Supported versions
 
@@ -407,3 +412,28 @@ The saver carries upstream's migrations as of `langgraph-checkpoint-postgres` 3.
   check, at a saver's first operation.
 - Using that database needs a release of this package that carries the new migration. Until one
   is out, do not run a newer upstream's `setup()` on a database this saver uses.
+
+## When upstream changes the delta-history API
+
+LangGraph rebuilds a `DeltaChannel` value by calling the saver's `aget_delta_channel_history`
+(or `get_delta_channel_history`), and this saver overrides both with a query of its own. Upstream
+marks the method beta: in `langgraph-checkpoint` 4.3.2 its docstring says the signature, the
+return shape (`DeltaChannelHistory`) and the interaction with `_DeltaSnapshot` blobs may change.
+
+- **The dependency's upper bound** ([Supported versions](#supported-versions)) keeps the next
+  major release of `langgraph-checkpoint` from installing beside this package. A release inside
+  the bound can still change a beta method.
+- **The weekly `upstream-drift` workflow** installs the newest `langgraph`,
+  `langgraph-checkpoint`, `langgraph-checkpoint-postgres` and `psycopg`, past this package's lock
+  and bounds, and runs the vendored-migrations, contract and write-ordering checks, the corpus,
+  upstream's baseline conformance and this saver's own conformance against them. Among those,
+  `tests/integration/test_upstream_written.py` checks that this saver's delta history equals
+  upstream's saver's on the same rows. The job runs on a schedule, not on pull requests, and moves
+  no pin: a failure names the drift, and the pins move by hand, with evidence. It sees a new
+  major release only once a `langgraph` release accepts one (`langgraph` 1.2.24 requires
+  `langgraph-checkpoint` below 5).
+
+What follows for an application is not decided yet. A new major release of `langgraph-checkpoint`
+needs a release of this package that widens the bound. How this package would follow a change to
+the beta method inside the bound, or its removal, and whether such a change would count as a
+breaking change under [Python API stability](#storage-format-and-versioning), are open.

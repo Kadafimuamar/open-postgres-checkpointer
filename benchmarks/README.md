@@ -29,8 +29,8 @@ Each case is one harness plus its arguments, declared once in `CASES` in `run_al
 | Case | Harness | What it runs |
 |---|---|---|
 | `smoke` | `four_arm.py` | Every arm at toy sizes: a 30-turn chat thread, 2 threads at once |
-| `quick` | `four_arm.py` | A 100-turn chat thread (2 repeats), then 1 and 8 threads at once on one saver |
-| `four-arm` | `four_arm.py` | A 400-turn chat thread (3 repeats), then 1, 8 and 32 threads at once |
+| `quick` | `four_arm.py` | A 100-turn chat thread (2 repeats), also with a `Send` fan-out and an interrupt each turn, then 1 and 8 threads at once on one saver; the sync savers |
+| `four-arm` | `four_arm.py` | A 400-turn chat thread (3 repeats), also with a `Send` fan-out and an interrupt each turn, then 1, 8 and 32 threads at once; the sync savers |
 | `core` | `core_set.py` | Core-set 1–3: 1 and 10 MB appends; six ways a value changes; a 5,000-step thread with its disk growth curve and whole-history reads |
 | `large` | `large_threads.py --warm` | 1, 3 and 10 MB agent/tool threads; 50 threads under a bounded base cache |
 | `history` | `core_set.py --benches 4` | Reads 0 to 2,000 checkpoints behind the head, at snapshots, at random and after a fork |
@@ -100,6 +100,20 @@ Every arm runs on a pool of `POOL_SIZE` connections (`_greenfield.py`), except
 `upstream pipeline`: upstream refuses a pool together with a pipeline
 (`langgraph/checkpoint/postgres/aio.py:57-60` in `langgraph-checkpoint-postgres` 3.2.0).
 
+`four_arm.py` runs each graph in three shapes, sequentially: the chat turn (`W-graph`,
+`W-delta`), the reply then `Send`ing to parallel workers (`W-send`, `W-send-delta`), and the
+reply node stopping at an `interrupt` that the turn resumes (`W-interrupt`,
+`W-interrupt-delta`). Its concurrent runs use the chat turn only. Besides `aput` and
+`aget_tuple`, every arm times `aput_writes` and, on a `DeltaChannel` graph,
+`aget_delta_channel_history`: wall time, then upstream's lock wait or our saver's split
+(`<op>_ms`, `<op>_lock_wait_ms`, `<op>_<part>_ms`).
+
+It also runs the sync savers, `upstream sync` (upstream's `PostgresSaver`) and `ours sync`
+(`OpenPostgresCheckpointer`), on the plain graph through `graph.invoke`, each on a pool of
+`POOL_SIZE`: one thread (`W-graph-sync`, `put_ms` and `get_tuple_ms`), then 1 and
+`POOL_SIZE` threads at once (`W-graph-sync-concurrent`). `--arms upstream` and `--arms ours`
+select them. They record speed only: each writes the rows its async twin writes.
+
 ## Server
 
 - **A throwaway container** (the default): one `postgres:16` testcontainer per run, shared by
@@ -135,12 +149,14 @@ not a result):
 - `disk`: the most specific figure the harness recorded: used bytes (free space left out)
   above the arm's empty schema, else bytes above the empty schema, else used bytes, else the
   raw total.
-- `put` / `get`: `aput` and `aget_tuple` p50/p95 in ms, every repeat pooled.
+- `put` / `get`: `aput` and `aget_tuple` p50/p95 in ms (a sync saver's `put` and
+  `get_tuple`), every repeat pooled.
   The timings are closed-loop: each call starts when the one before it returns, so a
   server stall delays the calls behind it without being counted against them. p95 and p99
   compare arms on the same loop; they are not the tail a service would see at a fixed
   request rate.
-- `x up`: the ratio to the `upstream` arm in the same table.
+- `x up`: the ratio to the `upstream` arm in the same table (`upstream sync` in a sync
+  savers' table).
 - The warning appears when the host was busy at any sample, during a harness included: peak
   load per core of 0.7 or more, or a PSI IO "full avg10" of 10 % or more (`_facts.py`). Its
   timings are not a measurement.

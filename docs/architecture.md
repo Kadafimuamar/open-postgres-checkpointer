@@ -85,8 +85,9 @@ projection, run leases, a Redis relay and a blob cache ([ADR-0039](adr/0039-out-
    `PatchConfig` and can be calibrated against an existing database with `opc-calibrate`
    ([ADR-0045](adr/0045-configurable-patch-thresholds-and-calibration.md)).
 3. One statement, array parameters, `ON CONFLICT`. A retried `put` is a no-op.
-4. Serializing, compressing, patching and decoding run on one thread per saver, never on the event
-   loop.
+4. On the base saver's paths, serializing, compressing, patching and decoding run on one thread per
+   saver, never on the event loop. Bulk `ext/` reads decode on a worker thread instead
+   (how-it-works §4.5).
 
 Seven rules close the main failure modes of patch storage:
 

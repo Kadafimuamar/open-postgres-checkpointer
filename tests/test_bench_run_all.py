@@ -426,6 +426,42 @@ def test_summary_disk_leaves_out_free_space(tmp_path: Path) -> None:
     assert "900" in ours  # no used figure recorded: the total stands
 
 
+def test_summary_tables_the_sync_savers_against_upstream_sync(tmp_path: Path) -> None:
+    """four_arm.py's sync savers record ``put_ms`` / ``get_tuple_ms`` on arms named
+    ``upstream sync`` and ``ours sync``; their table compares against ``upstream sync``."""
+    ctx = {**_context(), "host": _host()}
+    cells = tmp_path / "h.py.cells.jsonl"
+    rows = [
+        ("upstream sync", "put_ms:rep0", 1.0),
+        ("upstream sync", "get_tuple_ms:rep0", 1.0),
+        ("ours sync", "put_ms:rep0", 2.0),
+        ("ours sync", "get_tuple_ms:rep0", 2.0),
+    ]
+    cells.write_text(
+        "".join(
+            json.dumps(
+                _stats.latency_cell(
+                    harness="h.py",
+                    arm=arm,
+                    workload="W-graph-sync",
+                    n=1,
+                    metric=metric,
+                    unit="ms",
+                    samples=[ms] * 10,
+                    context=ctx,
+                )
+            )
+            + "\n"
+            for arm, metric, ms in rows
+        ),
+        encoding="utf-8",
+    )
+    lines = run_all.summary(cells)
+    ours = next(line for line in lines if line.strip().startswith("ours sync"))
+    assert "W-graph-sync  n=1" in lines
+    assert ours.split()[-3:] == ["2.00/2.00", "2.00x", "2.00/2.00"]
+
+
 #: A harness that records when it ran and the database tag it was handed.
 _STAMP = """
 import json, os, sys, time
