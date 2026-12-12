@@ -149,12 +149,14 @@ not a result):
 - `disk`: the most specific figure the harness recorded: used bytes (free space left out)
   above the arm's empty schema, else bytes above the empty schema, else used bytes, else the
   raw total.
-- `put` / `get`: `aput` and `aget_tuple` p50/p95 in ms, every repeat pooled.
+- `put` / `get`: `aput` and `aget_tuple` p50/p95 in ms (a sync saver's `put` and
+  `get_tuple`), every repeat pooled.
   The timings are closed-loop: each call starts when the one before it returns, so a
   server stall delays the calls behind it without being counted against them. p95 and p99
   compare arms on the same loop; they are not the tail a service would see at a fixed
   request rate.
-- `x up`: the ratio to the `upstream` arm in the same table.
+- `x up`: the ratio to the `upstream` arm in the same table (`upstream sync` in a sync
+  savers' table).
 - The warning appears when the host was busy at any sample, during a harness included: peak
   load per core of 0.7 or more, or a PSI IO "full avg10" of 10 % or more (`_facts.py`). Its
   timings are not a measurement.

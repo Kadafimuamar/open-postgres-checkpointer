@@ -366,6 +366,9 @@ def _sync_saver(uri: str, name: str) -> Iterator[_UpstreamSync | _OursSync]:
                 )
             )
             saver.setup()  # our own tables; upstream's are already there
+            # from_conn_string opens its pool without waiting; fill it before the first
+            # timed put, as the upstream arm's pool.wait() does
+            saver._run(saver._saver.pool.wait())
         else:
             # The async arms' pool settings (_greenfield.open_saver).
             pool = stack.enter_context(
