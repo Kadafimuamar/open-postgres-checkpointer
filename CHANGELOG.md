@@ -6,6 +6,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/adoption.md` notes the saver's exposure to upstream's beta delta-history API and the
+  `langgraph-checkpoint` upper bound, what guards against drift, and what is still undecided.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
