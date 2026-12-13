@@ -320,9 +320,10 @@ runs as one case per graph, each with both savers, so the two savers it compares
    It prints each run's provenance and length, then the wall time beside the longest run. A
    directory that is not a run of a baseline case, or that ran other than its case's own
    command (arguments after `--` included), is listed as ignored and does not count. Of several
-   runs of a case it judges the latest, so a re-run on a later day supersedes the first. It
-   exits 1 when a case has no run that counts, the runs are of more than one commit, or a run
-   failed, is dirty or is contended (`contended` `null` included). Re-run each run it names on
+   runs of a case it judges the latest quotable one, so a re-run on a later day replaces a
+   contended first run, and an extra run (a full-argument A/B, say) cannot displace a good one.
+   It exits 1 when a case has no run that counts, the runs are of more than one commit, or a
+   case's judged run failed, is dirty or is contended (`contended` `null` included). Re-run each run it names on
    a new workspace, then check again.
 
 ### Acceptance bars

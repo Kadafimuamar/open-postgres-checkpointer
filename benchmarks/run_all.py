@@ -443,14 +443,23 @@ def provenance(record: Mapping[str, Any]) -> str:
     )
 
 
+def _quotable(record: dict[str, Any]) -> bool:
+    return (
+        record["verdict"] == "PASS"
+        and not record["commit"]["dirty"]
+        and record["host"]["contended"] is False
+    )
+
+
 def check_baseline(dirs: list[Path]) -> int:
     """Judge a fanned-out :data:`BASELINE`: one passing, clean, uncontended run of each case,
     all at one commit; print each run, then the wall time beside the longest run.
 
     A run counts when its ``_env.json`` ``selection`` names a baseline case and its record's
     command is that case's, with no arguments added; any other directory (an A/B, a run with
-    arguments added) is listed as ignored. Of several runs of a case, the latest is judged and
-    the others are superseded. A run record has no start time, so a run's start
+    arguments added) is listed as ignored. Of several runs of a case, the latest quotable one is
+    judged (the latest of all when none is), so an extra run at the commit, such as a contended
+    A/B with the four-arm case's own command, cannot displace a good one. A run record has no start time, so a run's start
     is derived as its ``ts`` (the end) minus its ``duration_s``.
     """
     problems: list[str] = []
@@ -483,22 +492,22 @@ def check_baseline(dirs: list[Path]) -> int:
         found.setdefault(case, []).append((d, records[0]))
     runs: dict[str, tuple[Path, dict[str, Any]]] = {}
     for case, case_runs in found.items():
-        *older, runs[case] = sorted(
+        ordered = sorted(
             case_runs, key=lambda run: datetime.fromisoformat(run[1]["ts"])
         )
-        for d, _ in older:
-            sys.stdout.write(f"{d.name}: superseded by a later run of {case}\n")
+        runs[case] = ([run for run in ordered if _quotable(run[1])] or ordered)[-1]
+        for d, _ in ordered:
+            if d != runs[case][0]:
+                sys.stdout.write(
+                    f"{d.name}: not judged; {case} is judged on {runs[case][0].name}\n"
+                )
     problems += [f"{case}: no run" for case in BASELINE if case not in runs]
     spans: list[tuple[float, float]] = []
     for d, r in runs.values():
         end = datetime.fromisoformat(r["ts"]).timestamp()
         spans.append((end - r["duration_s"], end))
         sys.stdout.write(f"{d.name}: {provenance(r)}, {r['duration_s']:.0f}s\n")
-        if (
-            r["verdict"] != "PASS"
-            or r["commit"]["dirty"]
-            or r["host"]["contended"] is not False
-        ):
+        if not _quotable(r):
             problems.append(
                 f"{d.name}: not quotable (failed, dirty or contended); re-run it"
             )

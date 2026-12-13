@@ -760,6 +760,26 @@ def test_check_baseline_judges_the_latest_run_of_a_case(
         (rerun / f.name).write_text(f.read_text())
     (rerun / "x.py.json").write_text(json.dumps(record))
     assert run_all.check_baseline([rerun, *dirs[1:], old]) == 0
-    assert f"{old.name}: superseded by a later run of {run_all.BASELINE[0]}" in (
-        capsys.readouterr().out
+    assert (
+        f"{old.name}: not judged; {run_all.BASELINE[0]} is judged on {rerun.name}"
+        in (capsys.readouterr().out)
     )
+
+
+def test_check_baseline_keeps_a_good_run_over_a_later_contended_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A later contended run of a case (an A/B with its own command, say) does not displace it."""
+    dirs = _baseline_ledger(tmp_path)
+    late = dirs[0].with_name("2026-12-14-abc1234-ab1")
+    late.mkdir()
+    for f in dirs[0].iterdir():
+        late.joinpath(f.name).write_text(f.read_text())
+    record = json.loads((dirs[0] / "x.py.json").read_text())
+    (late / "x.py.json").write_text(
+        json.dumps(
+            {**record, "ts": "2026-12-14T00:00:00+00:00", "host": {"contended": True}}
+        )
+    )
+    assert run_all.check_baseline([late, *dirs]) == 0
+    assert f"{late.name}: not judged" in capsys.readouterr().out
