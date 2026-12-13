@@ -6,17 +6,21 @@ Coder")::
 
     uv run python ~/opc-bench/_coder_run.py start --case supervisor --tag sup
     uv run python ~/opc-bench/_coder_run.py wait
+    uv run python ~/opc-bench/_coder_run.py baseline core-b3-mixed-ours-delta
 
 ``start`` writes ``~/opc-bench/manifest.json``, starts ``run_all.py --ledger <args>`` in its
 own session and returns at once, printing the manifest. When the run ends, it writes
 ``~/opc-bench/exit.json``: the exit code and the ledger directory the run wrote. ``wait``
 returns when the run is over (exit 0, printing ``exit.json``), or exits 1 when it is still
-running after ``--timeout`` seconds. Linux only.
+running after ``--timeout`` seconds. ``baseline <unit>`` starts one unit of :data:`BASELINE`
+(``baseline`` alone lists them), and ``check <run dir>...``, run where the dirs were
+collected, judges a fanned-out baseline. Linux only.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -24,6 +28,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 #: A fixed place, so the collector needs only the workspace name to find the run.
 STATE = Path.home() / "opc-bench"
@@ -32,6 +37,40 @@ LOG = STATE / "run.log"
 EXIT = STATE / "exit.json"
 #: The line run_all.py prints before its harnesses run: the ledger directory, from the repo root.
 _LEDGER_LINE = re.compile(r"^# ledger: (benchmarks/results/\S+)$", re.MULTILINE)
+#: A ledger directory's name: ``<UTC date>-<short sha>-<tag>``.
+_RUN_DIR = re.compile(r"^\d{4}-\d{2}-\d{2}-[0-9a-f]+-(?P<tag>.+)$")
+
+#: The release baseline, one ledger run per workspace, all at one commit: each unit's
+#: ``--tag`` and its ``run_all.py`` case and harness arguments. Benchmark 3 runs as its six
+#: threads, one per graph and arm, so no unit runs much past the ``four-arm`` case.
+BASELINE: dict[str, tuple[str, ...]] = {
+    **{
+        case: (case,)
+        for case in (
+            *("four-arm", "large", "listing", "history", "fleet"),
+            *("concurrency", "supervisor", "retention", "small-values"),
+        )
+    },
+    "core-b1": ("core", "--benches", "1"),
+    "core-b2": ("core", "--benches", "2"),
+    **{
+        f"core-b3-{kind}-{arm}": (
+            "core",
+            "--benches",
+            "3",
+            "--long-kinds",
+            kind,
+            "--arms",
+            arm,
+        )
+        for kind, arms in (
+            ("plain", ("upstream", "ours")),
+            ("delta", ("upstream-delta", "ours-delta")),
+            ("mixed", ("upstream-delta", "ours-delta")),
+        )
+        for arm in arms
+    },
+}
 
 
 def _now() -> str:
@@ -107,6 +146,64 @@ def _alive(pid: int) -> bool:
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
+def baseline(unit: str | None) -> int:
+    if unit is None:
+        for name, (case, *harness) in BASELINE.items():
+            sys.stdout.write(f"{name}: --case {case} -- {' '.join(harness)}\n")
+        return 0
+    if unit not in BASELINE:
+        sys.exit(f"no baseline unit {unit!r}; units: {', '.join(BASELINE)}")
+    case, *harness = BASELINE[unit]
+    return start(["--case", case, "--tag", unit, "--", *harness])
+
+
+def check(dirs: list[Path]) -> int:
+    """Each run's provenance, the fan-out's wall time against its longest run; exit 1 on a
+    missing or extra unit, more than one commit, or a run that failed, is dirty or contended."""
+    problems: list[str] = []
+    records: dict[str, tuple[Path, dict[str, Any]]] = {}
+    for d in dirs:
+        found = _RUN_DIR.match(d.name)
+        tag = found["tag"] if found else d.name
+        runs = [
+            r
+            for f in sorted(d.glob("*.json"))
+            if (r := json.loads(f.read_text())).get("kind") == "run"
+        ]
+        if tag not in BASELINE or tag in records or len(runs) != 1:
+            problems.append(f"{d}: not one run of a new baseline unit")
+            continue
+        records[tag] = (d, runs[0])
+    problems += [f"{u}: no run" for u in BASELINE if u not in records]
+    spans: list[tuple[float, float]] = []
+    for d, r in records.values():
+        host = r["host"]
+        end = datetime.datetime.fromisoformat(r["ts"]).timestamp()
+        spans.append((end - r["duration_s"], end))
+        sys.stdout.write(
+            f"{d.name}: {r['verdict']} {r['duration_s']:.0f}s "
+            f"dirty={r['commit']['dirty']} contended={host['contended']} "
+            f"io full peak={host.get('io_full_peak')} "
+            f"load/core peak={host.get('load_per_core_peak')}\n"
+        )
+        if (
+            r["verdict"] != "PASS"
+            or r["commit"]["dirty"]
+            or host["contended"] is not False
+        ):
+            problems.append(f"{d.name}: not a quotable run; re-run it")
+    shas = {r["commit"]["sha"] for _, r in records.values()}
+    if len(shas) > 1:
+        problems.append(f"runs of {len(shas)} commits: {sorted(shas)}")
+    if spans:
+        wall = max(e for _, e in spans) - min(s for s, _ in spans)
+        longest = max(e - s for s, e in spans)
+        sys.stdout.write(f"wall {wall:.0f}s, longest run {longest:.0f}s\n")
+    for p in problems:
+        sys.stdout.write(f"PROBLEM {p}\n")
+    return 1 if problems else 0
+
+
 def wait(timeout: float) -> int:
     pid = json.loads(MANIFEST.read_text())["pid"]
     deadline = time.monotonic() + timeout
@@ -134,6 +231,10 @@ def main() -> int:
         return start(rest)
     if cmd == "_run":
         return _run(rest)
+    if cmd == "baseline":
+        return baseline(rest[0] if rest else None)
+    if cmd == "check":
+        return check([Path(d) for d in rest])
     if cmd == "wait":
         parser = argparse.ArgumentParser(prog="_coder_run.py wait")
         parser.add_argument(
