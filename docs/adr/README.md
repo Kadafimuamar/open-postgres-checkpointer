@@ -60,7 +60,7 @@ record three earlier decisions that had no number. The design and its current st
 | # | Title | Status |
 |---|---|---|
 | [0004](0004-paged-messages.md) | Paged messages for the `add_messages` reducer | Superseded by [ADR-0025](0025-thread-listing-only.md) |
-| [0005](0005-acceptance-bars.md) | Acceptance bars for speed, disk and memory | Accepted (amended by [ADR-0030](0030-large-thread-put-bar-pool.md), [ADR-0035](0035-concurrency-bar.md)) |
+| [0005](0005-acceptance-bars.md) | Acceptance bars for speed, disk and memory | Accepted (amended by [ADR-0030](0030-large-thread-put-bar-pool.md), [ADR-0035](0035-concurrency-bar.md), [ADR-0048](0048-k32-concurrency-bar.md)) |
 | [0006](0006-postgres-matrix.md) | PostgreSQL versions | Accepted |
 | [0007](0007-python-versions.md) | Python versions | Accepted |
 | [0008](0008-patch-placement.md) | Patch placement in upstream's blob table | Accepted |
