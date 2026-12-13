@@ -456,7 +456,7 @@ def check_baseline(dirs: list[Path]) -> int:
     all at one commit; print each run, then the wall time beside the longest run.
 
     A run counts when its ``_env.json`` ``selection`` names a baseline case and its record's
-    command is that case's, with no arguments added; any other directory (an A/B, a run with
+    command is that case's, with no arguments added; any other directory (a narrowed A/B, a run with
     arguments added) is listed as ignored. Of several runs of a case, the latest quotable one is
     judged (the latest of all when none is), so an extra run at the commit, such as a contended
     A/B with the four-arm case's own command, cannot displace a good one. A run record has no start time, so a run's start
