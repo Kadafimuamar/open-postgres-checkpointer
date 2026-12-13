@@ -1,6 +1,6 @@
 # ADR-0048 — The K=32 concurrency bar compares with upstream
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-13
 - **Supersedes:** the K=32 concurrency bar of [ADR-0005](0005-acceptance-bars.md)
 - **Authors:** project maintainers
