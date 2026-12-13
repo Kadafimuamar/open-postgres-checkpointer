@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-13
+
 ### Added
 
 - `stats()` on `AsyncOpenPostgresCheckpointer` and `OpenPostgresCheckpointer` returns a
@@ -228,7 +230,9 @@ Found by review before the first release; no published version had them.
   transaction that locks the thread's head row first and deletes in a snapshot taken after the
   lock, at one more round trip per thread.
 
-[Unreleased]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.0.0rc2...v1.0.0
 [1.0.0rc2]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.0.0rc1...v1.0.0rc2
 [1.0.0rc1]: https://github.com/davidallada/open-postgres-checkpointer/releases/tag/v1.0.0rc1
