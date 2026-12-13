@@ -134,6 +134,49 @@ async def test_delta_history_short_walk_skips_thread_count_initplan(db: str) -> 
     assert "never executed" in count_initplan_agg[0], plan
 
 
+@pytest.mark.parametrize("mode", ["force_generic_plan", "force_custom_plan"])
+async def test_delta_walk_seed_probe_is_a_key_probe_per_hop(db: str, mode: str) -> None:
+    """The walk's seed check probes one blob per hop. As a hashed subplan it would re-read
+    every blob of the thread at each hop, so a read would grow with hops x blobs (#47)."""
+    async with await AsyncConnection.connect(db, autocommit=True) as conn:
+        # 200 checkpoints; only the first seeds `m`, and each holds a blob of another channel
+        await conn.execute(
+            """
+            INSERT INTO checkpoints
+                (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint)
+            SELECT 't', '', lpad(i::text, 6, '0'),
+                   CASE WHEN i > 1 THEN lpad((i - 1)::text, 6, '0') END,
+                   jsonb_build_object(
+                       'v', 4,
+                       'channel_values',
+                       CASE WHEN i = 1 THEN '{"m": ["seed"]}'::jsonb ELSE '{}'::jsonb END,
+                       'channel_versions', jsonb_build_object(
+                           'm', lpad(i::text, 6, '0'), 'o', lpad(i::text, 6, '0'))
+                   )
+            FROM generate_series(1, 200) i;
+            INSERT INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob)
+            SELECT 't', '', 'o', lpad(i::text, 6, '0'), 'msgpack', '\\x00'
+            FROM generate_series(1, 200) i
+            """
+        )
+        await conn.execute("VACUUM ANALYZE")
+        prepared = (
+            _sql.DELTA_HISTORY_LATEST_SQL.replace("%(thread_id)s", "$1")
+            .replace("%(checkpoint_ns)s", "$2")
+            .replace("%(channels)s", "$3")
+        )
+        await conn.execute("PREPARE history (text, text, text[]) AS " + prepared)
+        await conn.execute(
+            sql.SQL("SET plan_cache_mode = {}").format(sql.Literal(mode))
+        )
+        cur = await conn.execute(
+            "EXPLAIN (COSTS OFF) EXECUTE history ('t', '', ARRAY['m'])"
+        )
+        plan = "\n".join(str(r[0]) for r in await cur.fetchall())
+
+    assert "hashed SubPlan" not in plan, plan
+
+
 async def test_list_threads_uses_two_column_listing_index_without_sort(db: str) -> None:
     """With ``(checkpoint_id DESC, thread_id DESC)`` on ``opc_checkpoints_root_latest``,
     both first and cursor pages scan the listing index in order without sorting."""
