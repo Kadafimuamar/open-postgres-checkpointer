@@ -9,9 +9,9 @@ statement to change only if the cost shows.
 head-row `UPDATE` costs about 0.02 ms of server time and 72 bytes of WAL per call. The only cost
 that shows is a wait for the head-row lock, about 1.4 ms per claimed call on the plain-graph `Send`
 case. That wait does not lengthen a turn. It is the lock that closes the
-[issue #36](https://github.com/davidallada/open-postgres-checkpointer/issues/36) window, so every
-option that keeps the fence keeps it. The statement stays as it is, and the item is dropped
-unless a decision below is taken.
+[issue #36](https://github.com/davidallada/open-postgres-checkpointer/issues/36) window, so under
+the default `durability="async"` every option that keeps the fence keeps the wait. The statement
+stays as it is, and the item is dropped unless a decision below is taken.
 
 Numbers are **`measured`** unless labelled **`inferred`** ([labels](README.md#labels-on-numbers)).
 
@@ -22,14 +22,14 @@ Numbers are **`measured`** unless labelled **`inferred`** ([labels](README.md#la
 | Ledger | [`benchmarks/results/2026-12-13-66c50f9/`](https://github.com/davidallada/open-postgres-checkpointer/tree/main/benchmarks/results/2026-12-13-66c50f9) |
 | Commit | `66c50f9`, clean in both runs |
 | Host | Coder workspace (template `agent`), one job at a time; the run record sees the node's 24 CPUs and `mem_total_kb` 96,437,744 (`four_arm.py.json`) |
-| Server | `postgres:16` testcontainer (16.16), `default_toast_compression=pglz`, `fsync` and `synchronous_commit` on |
+| Server | A `postgres:16` testcontainer in each run. The four-arm run record (`four_arm.py.json`) records 16.16, `default_toast_compression=pglz`, `fsync` and `synchronous_commit` on, and the server checkpoint count. The attribution run records only its server version (16.16) and `default_toast_compression=pglz` (`issue50_claimed_ab.out` line 2): no `fsync` or `synchronous_commit` fact and no server checkpoint count of its own |
 | Versions | langgraph 1.2.24, langgraph-checkpoint 4.3.2, langgraph-checkpoint-postgres 3.2.0, psycopg 3.3.9, Python 3.13.14 |
 | Four-arm run | `just bench` (the `four-arm` case): `four_arm.py.out` / `.json`, PASS, 2,887 s, `contended: false` (peak load per core 0.435, peak PSI IO `full avg10` 1.31 %), no server checkpoint inside a timed window |
 | Attribution run | `issue50_claimed_ab.py.txt` (the script, run as `uv run python <script> --n 400 --reps 3 --samples 500` from the repo root) → `issue50_claimed_ab.out`, 368 s, `contended: false` (peak load per core 0.252, peak PSI IO `full avg10` 0.59 %). Not a `run_all.py` case, so it has no run record: its commit and host lines are the script's own output (`issue50_claimed_ab.out` lines 1 and 1008–1009) |
 
 The attribution script is benchmark-local. It swaps the two writes statements in its own
 process for a variant whose already-claimed arm only reads the head row: no `nextval`, no
-`UPDATE` and no row lock (the "short-circuited" variant). Nothing in `src/` changes, and it adds no
+`UPDATE` and no row lock (the "short-circuited" variant: a plain read, option 3a below). Nothing in `src/` changes, and it adds no
 option.
 
 ## Which calls take the claimed arm
@@ -84,6 +84,11 @@ the p50 and its 95 % interval.
 | `W-send` | **8.8 %** (claimed calls' summed wall falls 72,775 → 65,384 ms of 84,000 ms) | 24.0 s / 24.1 s |
 | `W-send-delta` | none (shipped is the faster) | 31.7 s / 31.6 s |
 
+The attribution run counted no server checkpoints. A checkpoint inside its windows is not ruled
+out, so the conclusions that rest on small differences are not settled by this run alone: the
+unchanged run times (24.0 vs 24.1 s, 31.7 vs 31.6 s), and the shipped statement being the faster
+on `W-send-delta` (−0.25 ms p50 wall, −0.13 ms statement).
+
 The claimed arm's server work is 0.02 ms. Most of the 1.4–2.4 ms it adds on `W-send` is therefore
 waiting for the head-row lock, not work (**`inferred`**: by elimination, the lock holder was not
 traced). Two writers can hold the row when a claimed write arrives. One is `PUT_SQL`, which
@@ -103,21 +108,29 @@ upstream pipeline 21.75 ms, ours 10.11 ms, ours-core 14.96 ms. On `W-send-delta`
 ## Options, if the per-call wait is ever worth removing
 
 Every option changes a base path (`aput_writes` on fenced root writes). Each needs an ADR, and a
-benchmark under the rule. Options 2 and 3 also change expiry: they stop claimed writes from
+benchmark under the rule. Options 2, 3a and 3b also change expiry: they stop claimed writes from
 advancing `touched_at`, so a long fan-out run looks idle from its first write rather than its last
 ([fence-and-expiry.md §3.1](fence-and-expiry.md#31-model), [ADR-0023](../adr/0023-expiry-under-live-run.md)).
+
+A non-key `UPDATE` (a put's head move, a new claim) takes `FOR NO KEY UPDATE`. That lock blocks
+`FOR SHARE` and stronger locks, but not `FOR KEY SHARE`. The delete and the sweep take
+`FOR UPDATE`, which blocks every row lock
+([Postgres docs §13.3.2](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS)).
 
 | Option | What it removes | What it costs |
 |---|---|---|
 | **1. Keep the statement (recommended)** | Nothing | Nothing. Turn time is unchanged, and the server work is 0.02 ms and 72 B of WAL per call |
-| 2. Check the claim with `SELECT … FOR SHARE` instead of `UPDATE` | The new tuple version (72 B WAL, HOT) | The wait stays: `FOR SHARE` conflicts with the `FOR NO KEY UPDATE` lock that a non-key `UPDATE` (the put, a new claim) takes ([Postgres docs §13.3.2](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS)). It still writes a lock record and dirties the page. 4 parallel sharers create a MultiXact (**`inferred`**). `touched_at` stops advancing |
-| 3. Check the claim with a plain read or `FOR KEY SHARE` (the measured variant) | The wait: −1.4 ms p50 per claimed call on `W-send`, nothing on `W-send-delta` | Reopens the issue #36 window. A rival run's claim can commit after this write's snapshot and before its insert, and both runs' writes land (**`inferred`** from the lock table above). This supersedes ADR-0047's guarantee. `touched_at` stops advancing |
+| 2. Check the claim with `SELECT … FOR SHARE` instead of `UPDATE` | The new tuple version (72 B WAL, HOT). Under `durability="sync"`, also the wait: there the previous step's put has committed before the step's writes arrive, so the only head-row contention left on the claimed arm is between sibling `Send` workers' `UPDATE`s, and `FOR SHARE` locks do not block each other (**`inferred`**, sync not measured) | Under the default `durability="async"` the wait stays, because `FOR SHARE` still waits for an overlapping put's `FOR NO KEY UPDATE`. It keeps the fence (a rival claim's `UPDATE` waits for it). It still writes a lock record and dirties the page. 4 parallel sharers create a MultiXact (**`inferred`**). `touched_at` stops advancing |
+| 3a. Check the claim with a plain read (the measured variant) | The wait: −1.4 ms p50 per claimed call on `W-send`, nothing on `W-send-delta` | **Breaks delete and sweep.** The write holds no head-row lock. `adelete_thread` / `aprune(strategy="delete")` (`DELETE_LOCK_SQL`, `FOR UPDATE`, `_sql.py:838`) do not wait for it, and `asweep_expired` (`SWEEP_LOCK_SQL`, `FOR UPDATE SKIP LOCKED`, `_sql.py:885`) does not skip it. Its `checkpoint_writes` rows can then commit after the delete's snapshot and stay with no head row, where no sweep finds them. That is the case `_ensure_head`'s `FOR KEY SHARE` exists to prevent (`_sql.py:14-35`). It also reopens the issue #36 window, as in 3b (**`inferred`** from those statements; not run). `touched_at` stops advancing |
+| 3b. Check the claim with `SELECT … FOR KEY SHARE` | The wait behind an overlapping put, since `FOR KEY SHARE` does not conflict with `FOR NO KEY UPDATE` (**`inferred`**, not measured) | Keeps the conflict with `FOR UPDATE`, so delete and sweep wait for or skip the write, as they do for `_ensure_head`. Reopens the issue #36 window: a rival run's claim does not wait for this lock, so it can commit after this write's check and before its insert, and both runs' writes land (**`inferred`** from the lock table). This supersedes ADR-0047's guarantee. It still writes a lock record. Parallel sharers create a MultiXact (**`inferred`**). `touched_at` stops advancing |
 
-Option 3 trades a fence guarantee for latency that the measured turn time does not show. Option 2
-keeps the guarantee but not the saving. Neither is proposed. Reopen this only if an application
-shows `aput_writes` wall time on its critical path. That would be, for example, a graph run with
-`durability="sync"`, where the step's checkpoint and its writes are not overlapped (not measured
-here).
+Option 3a breaks a base guarantee outright. Option 3b trades the fence for latency that the
+measured turn time does not show. Option 2 keeps the fence but saves nothing under the default
+`durability="async"`. None is proposed. Reopen this only if an application shows `aput_writes`
+wall time on its critical path, for example under `durability="sync"`, where steps do not overlap.
+There the remaining claimed-arm contention is between sibling `Send` workers' `UPDATE`s, which
+option 2 would remove while keeping the fence (**`inferred`**, not measured here). It would still
+need an ADR for `touched_at`.
 
 ## Reproduce
 
