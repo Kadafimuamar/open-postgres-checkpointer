@@ -73,8 +73,10 @@ separately. **Provenance:** a clean commit, an uncontended host, results in the 
 often IO-contended ([`.wiki/dev-host-benchmarks-io-contended.md`](.wiki/dev-host-benchmarks-io-contended.md)).
 When a Coder MCP connector is available (the `coder-workspaces` skill), prefer an isolated
 ephemeral workspace: template `agent` with `docker: "true"`, the public repo as `git_repo`, a clean
-checkout of each commit, `uv sync --all-groups`, then `just bench`. Run one commit at a time, bring
-each `benchmarks/results/<run>/` directory back, and delete the workspace. The dev host read IO
+checkout of each commit, `uv sync --all-groups`, then the run, detached, with a manifest and a
+collector ([benchmarks/README.md](benchmarks/README.md#detached-runs-on-coder)): start it and hand
+back rather than wait. Run one commit at a time, bring each `benchmarks/results/<run>/` directory
+back, and delete the workspace, also when the run failed. The dev host read IO
 `full avg10` ≈ 88 % while such a workspace read under 1 % (seen 2026-12-07).
 
 ## Work tracking
