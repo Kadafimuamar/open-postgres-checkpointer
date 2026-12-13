@@ -433,3 +433,32 @@ both `contended: false`. Value storage in KB as above, ours / up in brackets:
   `tiny-append`'s growing list).
 - Other `aget_tuple` p50s differ by less than 1 ms in either direction between the two runs; with
   one run each, those differences are not attributed to the floor.
+
+### After optimization waves 1 and 2 — measured
+
+Benchmark 9 again at `66c50f9` (#49), two runs on one Coder workspace, both `contended: false`:
+ledgers `2026-12-13-66c50f9-i49b9` and `…-i49b9b`. Value storage in KB as above, then
+`aget_tuple` p50, upstream / ours, in ms; each p50 is 20 reads. Run 1, then run 2:
+
+| Variant | Value storage, up / ours (ours / up) | `aget_tuple` p50 run 1 | run 2 |
+|---|---|---|---|
+| `tiny-append`, plain | 5,328 / 1,088 (0.20×); 5,328 / 1,080 (0.20×) | 4.50 / 5.04 | 5.51 / 7.01 |
+| `scratch200` | 384 / 384 (1.00×); 384 / 392 (1.02×) | 1.23 / 1.41 | 2.20 / 4.30 |
+| `scratch256` | 384 / 376 (0.98×); same | 1.45 / 1.74 | 1.40 / 4.76 |
+| `edge` | 384 / 392 (1.02×); 384 / 408 (1.06×) | 1.43 / 3.23 | 1.10 / 1.97 |
+| `scratch512` | 488 / 416 (0.85×); 488 / 432 (0.89×) | 1.90 / 5.97 | 1.38 / 3.52 |
+| `scratch1024` | 736 / 552 (0.75×); 736 / 544 (0.74×) | 1.49 / 1.72 | 3.40 / 2.20 |
+| `scratch2048` | 832 / 584 (0.70×); 832 / 560 (0.67×) | 1.47 / 5.60 | 1.79 / 2.09 |
+| `wide200` | 2,680 / 2,672 (1.00×); 2,672 / 2,664 (1.00×) | 5.25 / 9.04 | 3.65 / 4.85 |
+| `wide50` (50 × 300 B) | 12,056 / 9,600 (0.80×); 12,040 / 9,584 (0.80×) | 1.99 / 7.09 | 2.08 / 5.08 |
+
+- **Storage reproduces the 1 KB floor run:** under 1 KB ours stores 0.85–1.06× upstream's value
+  bytes, at 1–2 KB 0.67–0.75×, and `wide50` 0.80×; each figure moved by at most 0.04× between
+  the two runs.
+- **Patched small reads (`scratch1024`, `scratch2048`) no longer show a steady penalty:** ours'
+  p50 was 1.72–5.60 ms against upstream's 1.47–3.40 ms, and the order flipped between runs. With
+  20 reads per variant, run-to-run swings (up to 3× on one variant) are larger than any gap, so
+  no ratio is quoted; the 2.9–3.4× of `core689` does not reproduce.
+- **`wide50` reads stay slower in both runs:** 7.09 and 5.08 ms against 1.99 and 2.08 ms
+  (2.4–3.6×). Its 50 values are compressed full copies, not patches, so each read decompresses
+  50 frames on the codec thread (**`inferred`**; not profiled).
