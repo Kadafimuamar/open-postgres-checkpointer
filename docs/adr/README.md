@@ -103,3 +103,4 @@ record three earlier decisions that had no number. The design and its current st
 | [0045](0045-configurable-patch-thresholds-and-calibration.md) | Configurable patch thresholds (`PatchConfig`) and corpus calibration | Accepted |
 | [0046](0046-migration-statement-timeout.md) | Clear and restore `statement_timeout` during migrations | Accepted |
 | [0047](0047-fence-aput-writes.md) | Fence `aput_writes` with a per-read claim | Accepted |
+| [0048](0048-k32-concurrency-bar.md) | The K=32 concurrency bar compares with upstream | Proposed |
