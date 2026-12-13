@@ -185,6 +185,7 @@ project dependency (`uv run --with pycryptodome …`), and is skipped without it
 | File | Role |
 |---|---|
 | `run_all.py` | The runner: cases, harness discovery, summaries, the ledger and its validation |
+| `_ab.py` | `just bench-ab`: two commits interleaved, and the table of every repetition |
 | `_server.py` | The server: `DATABASE_URI`, else one throwaway testcontainer |
 | `_facts.py` | Server settings, host load, commit and dependency versions recorded with every result |
 | `_stats.py` | Quantiles, the median's interval and comparisons; refuses a latency cell with too few samples |
@@ -205,10 +206,33 @@ A speed or disk claim about this saver records:
 - **provenance:** a clean commit, an uncontended host, results in the ledger. A dirty or
   contended run is not quoted.
 
+### Comparing two commits (`just bench-ab`)
+
+An A/B between two commits runs both on one host, interleaved, and quotes the table it writes:
+
+    just bench-ab <base> <fix>                                 # every arm, as the rule asks
+    just bench-ab <base> <fix> -- --ks 1 --reps 3              # your harness arguments
+    just bench-ab --summarize <dir> <dir> ...                  # table runs already in the ledger
+
+It runs the `four-arm` case on a clean clone of each commit in the order base, fix, base, fix,
+so a drifting host does not land on one side only. Each run is an ordinary ledger directory,
+`<date>-<sha>-ab1` and `-ab2`, copied into `benchmarks/results/`. A failed run stops the A/B; its
+directory is copied to the temporary directory as `opc-ab-failed-<run>`, never into the ledger. With no harness arguments
+every arm runs, upstream with and without pipeline mode; arguments that narrow the arms narrow
+what the result can claim.
+
+It then prints one table over every repetition of every run and writes it to the last run's
+`_ab.md`: for each line, arm and metric, the number of repetitions, the median, min..max and
+spread (max - min) of base and of fix, and the change in the median. It lists each run's
+commit, verdict, `dirty`, `contended` and IO peak from its run record. Quote that file, not
+numbers worked out by hand. The table reads the per-repetition lines of `four_arm.py.out`
+(`rep=<n>`), because the cells files are not committed.
+
 ### Acceptance bars
 
 The bars a result is judged against ([ADR-0005](../docs/adr/0005-acceptance-bars.md), with the
-concurrency row from [ADR-0035](../docs/adr/0035-concurrency-bar.md) and the large-thread pool
+concurrency row from [ADR-0035](../docs/adr/0035-concurrency-bar.md) and
+[ADR-0048](../docs/adr/0048-k32-concurrency-bar.md), and the large-thread pool
 from [ADR-0030](../docs/adr/0030-large-thread-put-bar-pool.md)). They are target thresholds set
 from pre-release upstream baselines. Disk bars are judged on bytes above each arm's
 empty schema (every table and index after setup and `VACUUM`, before a write), with the raw bytes
@@ -219,7 +243,7 @@ connection.
 |---|---|---|---|
 | 400-step plain graph | at least 3× smaller than upstream | within 1.25× of upstream | — |
 | 400-step `DeltaChannel` graph | no larger than 1.05× upstream with `DeltaChannel` | within 1.10× | — |
-| Concurrent threads on one saver (pool of 8) | — | at K=8, at most upstream's p50 and turns/s at least upstream's; at K=32, at most 0.5× upstream's p50, and turns/s at least upstream's from K=8 up | — |
+| Concurrent threads on one saver (pool of 8) | — | at K=8, at most upstream's p50 and turns/s at least upstream's; at K=32, at most upstream's p50; turns/s at least upstream's from K=8 up. The ratio to upstream's p50 stays reported (judged at 0.5× at K=32 before ADR-0048); the self-relative ratio and client CPU per turn against upstream are reported, not judged | — |
 | 1–10 MB message threads | plain graph at least 3× smaller than upstream at 1 MB and 8× at 10 MB; `DeltaChannel` graph no larger than 1.05× upstream with `DeltaChannel` | within 1.25× of upstream, on one saver kept across runs (`large_threads --warm`); the fresh-pool figure is reported beside it | — |
 | 50 threads of ~1 MB on one saver | — | — | RSS growth at most 2× the configured cache bound plus upstream's own growth |
 
@@ -235,6 +259,7 @@ connection.
 | `<harness>.cells.jsonl` | One `kind: "cell"` record per measured number. Raw data: gitignored and not committed |
 | `<harness>.context.json` | The facts handed to that harness |
 | `_env.json`, `_context.json` | The run envelope: selection, host before and after, installed distributions |
+| `_ab.md` | `just bench-ab`'s table, in the last run of an A/B |
 
     just bench-case four-arm --ledger           # a case into the ledger
     just bench                                  # the four-arm case into the ledger

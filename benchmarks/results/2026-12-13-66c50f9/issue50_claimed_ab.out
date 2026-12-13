@@ -1,0 +1,1009 @@
+commit: {"sha": "66c50f90af25dab7504d5397c029cd497d7b46fe", "short_sha": "66c50f9", "dirty": false}
+server: PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit | default_toast_compression=pglz
+pool size: 8
+
+## A: in-graph A/B, arm ours, N=400, reps=3 (variants interleaved, rotated)
+  W-send rep=0 shipped: seed 23.8s, aput_writes calls=2400
+  W-send rep=0 short: seed 24.7s, aput_writes calls=2400
+  W-send rep=1 short: seed 23.6s, aput_writes calls=2400
+  W-send rep=1 shipped: seed 24.2s, aput_writes calls=2400
+  W-send rep=2 shipped: seed 24.0s, aput_writes calls=2400
+  W-send rep=2 short: seed 23.9s, aput_writes calls=2400
+
+A W-send shipped
+  claiming  calls=1197 (17%) wall share=13.2%
+    wall      n=1197 p50=7.534 [7.219,7.875] p95=17.996 mean=9.261 sum=11085.4
+    statement n=1197 p50=3.626 [3.345,3.899] p95=11.954 mean=5.297 sum=6340.6
+    pool_wait n=1197 p50=0.022 [0.021,0.022] p95=0.038 mean=0.024 sum=28.2
+  claimed   calls=5985 (83%) wall share=86.6%
+    wall      n=5985 p50=11.053 [10.884,11.231] p95=24.513 mean=12.160 sum=72775.2
+    statement n=5985 p50=6.013 [5.851,6.187] p95=12.672 mean=6.494 sum=38867.7
+    pool_wait n=5985 p50=0.018 [0.018,0.019] p95=0.035 mean=0.020 sum=122.3
+  unfenced  calls=18 (0%) wall share=0.2%
+    wall      n=18 p50=7.568 [6.997,8.437] p95=9.622 mean=7.737 sum=139.3
+    statement n=18 p50=5.068 [4.645,6.065] p95=6.889 mean=5.147 sum=92.6
+    pool_wait n=18 p50=0.026 [0.022,0.032] p95=0.048 mean=0.028 sum=0.5
+  all       wall n=7200 p50=10.547 [10.338,10.736] p95=23.805 mean=11.667 sum=83999.9
+
+A W-send short
+  claiming  calls=1197 (17%) wall share=14.0%
+    wall      n=1197 p50=7.530 [7.219,7.942] p95=17.337 mean=8.940 sum=10700.7
+    statement n=1197 p50=3.465 [3.289,3.708] p95=11.793 mean=5.198 sum=6221.7
+    pool_wait n=1197 p50=0.021 [0.021,0.022] p95=0.039 mean=0.025 sum=29.5
+  claimed   calls=5985 (83%) wall share=85.8%
+    wall      n=5985 p50=9.623 [9.413,9.813] p95=21.950 mean=10.925 sum=65384.2
+    statement n=5985 p50=3.565 [3.422,3.703] p95=11.236 mean=4.908 sum=29373.8
+    pool_wait n=5985 p50=0.018 [0.018,0.018] p95=0.036 mean=0.021 sum=123.9
+  unfenced  calls=18 (0%) wall share=0.2%
+    wall      n=18 p50=6.731 [6.286,8.000] p95=8.354 mean=6.962 sum=125.3
+    statement n=18 p50=5.184 [4.317,6.245] p95=6.547 mean=5.123 sum=92.2
+    pool_wait n=18 p50=0.019 [0.019,0.023] p95=0.026 mean=0.021 sum=0.4
+  all       wall n=7200 p50=9.245 [9.071,9.413] p95=21.280 mean=10.585 sum=76210.3
+  unfenced calls by reason (both variants): {"no token task_path= channels=['messages', 'branch:to:chatbot']": 6, "no token task_path= channels=['messages', '__pregel_tasks', '__pregel_tasks', '__pregel_tasks', '__pregel_tasks']": 6, "no token task_path= channels=['messages']": 24}
+
+A W-send claimed: statement shipped vs short: 1.69x slower; p50 delta=+2.449 ms; wall: 1.15x slower; p50 delta=+1.430 ms
+
+A W-send claiming: statement shipped vs short: ~; p50 delta=+0.161 ms; wall: ~; p50 delta=+0.004 ms
+  W-send-delta rep=0 shipped: seed 31.6s, aput_writes calls=2400
+  W-send-delta rep=0 short: seed 31.0s, aput_writes calls=2400
+  W-send-delta rep=1 short: seed 33.4s, aput_writes calls=2400
+  W-send-delta rep=1 shipped: seed 33.6s, aput_writes calls=2400
+  W-send-delta rep=2 shipped: seed 29.8s, aput_writes calls=2400
+  W-send-delta rep=2 short: seed 30.3s, aput_writes calls=2400
+
+A W-send-delta shipped
+  claiming  calls=1197 (17%) wall share=18.4%
+    wall      n=1197 p50=5.612 [5.550,5.712] p95=9.631 mean=6.366 sum=7619.5
+    statement n=1197 p50=2.695 [2.653,2.731] p95=4.691 mean=3.075 sum=3680.5
+    pool_wait n=1197 p50=0.023 [0.023,0.024] p95=0.041 mean=0.025 sum=30.3
+  claimed   calls=5985 (83%) wall share=81.2%
+    wall      n=5985 p50=5.054 [5.011,5.096] p95=8.777 mean=5.614 sum=33599.1
+    statement n=5985 p50=1.854 [1.839,1.873] p95=4.342 mean=2.343 sum=14022.7
+    pool_wait n=5985 p50=0.018 [0.018,0.018] p95=0.033 mean=0.020 sum=120.1
+  unfenced  calls=18 (0%) wall share=0.3%
+    wall      n=18 p50=6.975 [6.132,9.698] p95=10.225 mean=7.511 sum=135.2
+    statement n=18 p50=5.366 [4.604,7.402] p95=7.947 mean=5.657 sum=101.8
+    pool_wait n=18 p50=0.027 [0.025,0.037] p95=0.047 mean=0.031 sum=0.6
+  all       wall n=7200 p50=5.174 [5.133,5.211] p95=9.013 mean=5.744 sum=41353.8
+
+A W-send-delta short
+  claiming  calls=1197 (17%) wall share=17.9%
+    wall      n=1197 p50=5.786 [5.702,5.844] p95=9.744 mean=6.429 sum=7695.8
+    statement n=1197 p50=2.839 [2.805,2.877] p95=4.706 mean=3.187 sum=3815.0
+    pool_wait n=1197 p50=0.023 [0.023,0.024] p95=0.037 mean=0.025 sum=29.6
+  claimed   calls=5985 (83%) wall share=81.9%
+    wall      n=5985 p50=5.299 [5.262,5.347] p95=9.235 mean=5.894 sum=35275.1
+    statement n=5985 p50=1.984 [1.964,2.004] p95=4.420 mean=2.368 sum=14172.5
+    pool_wait n=5985 p50=0.018 [0.018,0.018] p95=0.034 mean=0.021 sum=124.3
+  unfenced  calls=18 (0%) wall share=0.3%
+    wall      n=18 p50=6.260 [5.781,6.876] p95=8.332 mean=6.520 sum=117.4
+    statement n=18 p50=4.747 [4.316,5.539] p95=6.658 mean=4.884 sum=87.9
+    pool_wait n=18 p50=0.020 [0.018,0.023] p95=0.027 mean=0.021 sum=0.4
+  all       wall n=7200 p50=5.400 [5.359,5.449] p95=9.368 mean=5.984 sum=43088.2
+  unfenced calls by reason (both variants): {"no token task_path= channels=['messages', 'branch:to:chatbot']": 6, "no token task_path= channels=['messages', '__pregel_tasks', '__pregel_tasks', '__pregel_tasks', '__pregel_tasks']": 6, "no token task_path= channels=['messages']": 24}
+
+A W-send-delta claimed: statement shipped vs short: 1.07x faster; p50 delta=-0.130 ms; wall: 1.05x faster; p50 delta=-0.245 ms
+
+A W-send-delta claiming: statement shipped vs short: 1.05x faster; p50 delta=-0.145 ms; wall: ~; p50 delta=-0.174 ms
+
+## B: server side on a thread holding the claim, 500 samples per variant
+captured claimed call: insert statement, channels=['messages']
+head row seq=165 claim_seq=165 claim held by the captured read_id: True
+
+--- first EXPLAIN, shipped ---
+{
+ "Plan": {
+  "Node Type": "CTE Scan",
+  "Parallel Aware": false,
+  "Async Capable": false,
+  "CTE Name": "gate",
+  "Alias": "gate",
+  "Startup Cost": 16.67,
+  "Total Cost": 16.69,
+  "Plan Rows": 1,
+  "Plan Width": 32,
+  "Actual Startup Time": 0.043,
+  "Actual Total Time": 0.047,
+  "Actual Rows": 1,
+  "Actual Loops": 1,
+  "Output": [
+   "CASE WHEN gate.refused THEN 'patching_off'::text WHEN (NOT gate.go) THEN 'fenced'::text ELSE NULL::text END"
+  ],
+  "Shared Hit Blocks": 4,
+  "Shared Read Blocks": 0,
+  "Shared Dirtied Blocks": 0,
+  "Shared Written Blocks": 0,
+  "Local Hit Blocks": 0,
+  "Local Read Blocks": 0,
+  "Local Dirtied Blocks": 0,
+  "Local Written Blocks": 0,
+  "Temp Read Blocks": 0,
+  "Temp Written Blocks": 0,
+  "WAL Records": 1,
+  "WAL FPI": 0,
+  "WAL Bytes": 72,
+  "Plans": [
+   {
+    "Node Type": "Result",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE refused",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 0.01,
+    "Total Cost": 0.02,
+    "Plan Rows": 1,
+    "Plan Width": 1,
+    "Actual Startup Time": 0.003,
+    "Actual Total Time": 0.004,
+    "Actual Rows": 1,
+    "Actual Loops": 1,
+    "Output": [
+     "$0"
+    ],
+    "Shared Hit Blocks": 0,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 0,
+    "WAL FPI": 0,
+    "WAL Bytes": 0,
+    "Plans": [
+     {
+      "Node Type": "Seq Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 1 (returns $0)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "opc_patching_off",
+      "Schema": "public",
+      "Alias": "opc_patching_off",
+      "Startup Cost": 0.0,
+      "Total Cost": 32.0,
+      "Plan Rows": 2200,
+      "Plan Width": 0,
+      "Actual Startup Time": 0.002,
+      "Actual Total Time": 0.002,
+      "Actual Rows": 0,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     }
+    ]
+   },
+   {
+    "Node Type": "Result",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE next_seq",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 0.02,
+    "Total Cost": 0.03,
+    "Plan Rows": 1,
+    "Plan Width": 8,
+    "Actual Startup Time": 0.0,
+    "Actual Total Time": 0.0,
+    "Actual Rows": 0,
+    "Actual Loops": 0,
+    "Output": [
+     "nextval('opc_head_seq'::regclass)"
+    ],
+    "One-Time Filter": "(NOT $2)",
+    "Shared Hit Blocks": 0,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 0,
+    "WAL FPI": 0,
+    "WAL Bytes": 0,
+    "Plans": [
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 3 (returns $2)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "refused",
+      "Alias": "refused",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 1,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Output": [
+       "refused.refused"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     }
+    ]
+   },
+   {
+    "Node Type": "Result",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE parent",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 8.16,
+    "Total Cost": 8.17,
+    "Plan Rows": 1,
+    "Plan Width": 1,
+    "Actual Startup Time": 0.0,
+    "Actual Total Time": 0.0,
+    "Actual Rows": 0,
+    "Actual Loops": 0,
+    "Output": [
+     "$4"
+    ],
+    "Shared Hit Blocks": 0,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 0,
+    "WAL FPI": 0,
+    "WAL Bytes": 0,
+    "Plans": [
+     {
+      "Node Type": "Index Only Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 5 (returns $4)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Scan Direction": "Forward",
+      "Index Name": "opc_checkpoints_root_latest",
+      "Relation Name": "checkpoints",
+      "Schema": "public",
+      "Alias": "checkpoints",
+      "Startup Cost": 0.14,
+      "Total Cost": 8.16,
+      "Plan Rows": 1,
+      "Plan Width": 0,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Index Cond": "((checkpoints.checkpoint_id = '1f1f6fbb-921d-6d02-804a-eec103268c8a'::text) AND (checkpoints.thread_id = 'gf-thread'::text))",
+      "Rows Removed by Index Recheck": 0,
+      "Heap Fetches": 0,
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     }
+    ]
+   },
+   {
+    "Node Type": "ModifyTable",
+    "Operation": "Update",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE claimed",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Relation Name": "opc_thread_head",
+    "Schema": "public",
+    "Alias": "h",
+    "Startup Cost": 0.23,
+    "Total Cost": 8.28,
+    "Plan Rows": 1,
+    "Plan Width": 62,
+    "Actual Startup Time": 0.035,
+    "Actual Total Time": 0.037,
+    "Actual Rows": 1,
+    "Actual Loops": 1,
+    "Output": [
+     "1"
+    ],
+    "Shared Hit Blocks": 4,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 1,
+    "WAL FPI": 0,
+    "WAL Bytes": 72,
+    "Plans": [
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 7 (returns $6)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "next_seq",
+      "Alias": "next_seq",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 8,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Output": [
+       "next_seq.v"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     },
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 8 (returns $7)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "next_seq",
+      "Alias": "next_seq_1",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 8,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Output": [
+       "next_seq_1.v"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     },
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 9 (returns $8)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "refused",
+      "Alias": "refused_1",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 1,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.001,
+      "Actual Rows": 1,
+      "Actual Loops": 1,
+      "Output": [
+       "refused_1.refused"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     },
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 10 (returns $9)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "parent",
+      "Alias": "parent",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 1,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Output": [
+       "parent.parent_exists"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     },
+     {
+      "Node Type": "Result",
+      "Parent Relationship": "Outer",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 0.15,
+      "Total Cost": 8.2,
+      "Plan Rows": 1,
+      "Plan Width": 62,
+      "Actual Startup Time": 0.014,
+      "Actual Total Time": 0.015,
+      "Actual Rows": 1,
+      "Actual Loops": 1,
+      "Output": [
+       "CASE WHEN ((h.claim_id = '4e5d0326c9f14270ab18628ddcca04f6'::text) AND (abs(h.claim_seq) = h.seq)) THEN h.seq ELSE $6 END",
+       "now()",
+       "'4e5d0326c9f14270ab18628ddcca04f6'::text",
+       "CASE WHEN ((h.claim_id = '4e5d0326c9f14270ab18628ddcca04f6'::text) AND (abs(h.claim_seq) = h.seq)) THEN h.claim_seq ELSE (- $7) END",
+       "h.ctid"
+      ],
+      "One-Time Filter": "(NOT $8)",
+      "Shared Hit Blocks": 2,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0,
+      "Plans": [
+       {
+        "Node Type": "Index Scan",
+        "Parent Relationship": "Outer",
+        "Parallel Aware": false,
+        "Async Capable": false,
+        "Scan Di
+
+--- first EXPLAIN, short ---
+{
+ "Plan": {
+  "Node Type": "CTE Scan",
+  "Parallel Aware": false,
+  "Async Capable": false,
+  "CTE Name": "gate",
+  "Alias": "gate",
+  "Startup Cost": 24.92,
+  "Total Cost": 24.94,
+  "Plan Rows": 1,
+  "Plan Width": 32,
+  "Actual Startup Time": 0.018,
+  "Actual Total Time": 0.02,
+  "Actual Rows": 1,
+  "Actual Loops": 1,
+  "Output": [
+   "CASE WHEN gate.refused THEN 'patching_off'::text WHEN (NOT gate.go) THEN 'fenced'::text ELSE NULL::text END"
+  ],
+  "Shared Hit Blocks": 2,
+  "Shared Read Blocks": 0,
+  "Shared Dirtied Blocks": 0,
+  "Shared Written Blocks": 0,
+  "Local Hit Blocks": 0,
+  "Local Read Blocks": 0,
+  "Local Dirtied Blocks": 0,
+  "Local Written Blocks": 0,
+  "Temp Read Blocks": 0,
+  "Temp Written Blocks": 0,
+  "WAL Records": 0,
+  "WAL FPI": 0,
+  "WAL Bytes": 0,
+  "Plans": [
+   {
+    "Node Type": "Result",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE refused",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 0.01,
+    "Total Cost": 0.02,
+    "Plan Rows": 1,
+    "Plan Width": 1,
+    "Actual Startup Time": 0.002,
+    "Actual Total Time": 0.002,
+    "Actual Rows": 1,
+    "Actual Loops": 1,
+    "Output": [
+     "$0"
+    ],
+    "Shared Hit Blocks": 0,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 0,
+    "WAL FPI": 0,
+    "WAL Bytes": 0,
+    "Plans": [
+     {
+      "Node Type": "Seq Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 1 (returns $0)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Relation Name": "opc_patching_off",
+      "Schema": "public",
+      "Alias": "opc_patching_off",
+      "Startup Cost": 0.0,
+      "Total Cost": 32.0,
+      "Plan Rows": 2200,
+      "Plan Width": 0,
+      "Actual Startup Time": 0.001,
+      "Actual Total Time": 0.001,
+      "Actual Rows": 0,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     }
+    ]
+   },
+   {
+    "Node Type": "Result",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE claim_held",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 8.18,
+    "Total Cost": 8.19,
+    "Plan Rows": 1,
+    "Plan Width": 1,
+    "Actual Startup Time": 0.012,
+    "Actual Total Time": 0.012,
+    "Actual Rows": 1,
+    "Actual Loops": 1,
+    "Output": [
+     "$2"
+    ],
+    "Shared Hit Blocks": 2,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 0,
+    "WAL FPI": 0,
+    "WAL Bytes": 0,
+    "Plans": [
+     {
+      "Node Type": "Index Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 3 (returns $2)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Scan Direction": "Forward",
+      "Index Name": "opc_thread_head_pkey",
+      "Relation Name": "opc_thread_head",
+      "Schema": "public",
+      "Alias": "h",
+      "Startup Cost": 0.15,
+      "Total Cost": 8.18,
+      "Plan Rows": 1,
+      "Plan Width": 0,
+      "Actual Startup Time": 0.012,
+      "Actual Total Time": 0.012,
+      "Actual Rows": 1,
+      "Actual Loops": 1,
+      "Index Cond": "(h.thread_id = 'gf-thread'::text)",
+      "Rows Removed by Index Recheck": 0,
+      "Filter": "((h.claim_id = '4e5d0326c9f14270ab18628ddcca04f6'::text) AND (abs(h.claim_seq) = h.seq))",
+      "Rows Removed by Filter": 0,
+      "Shared Hit Blocks": 2,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     }
+    ]
+   },
+   {
+    "Node Type": "Result",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE next_seq",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 0.04,
+    "Total Cost": 0.05,
+    "Plan Rows": 1,
+    "Plan Width": 8,
+    "Actual Startup Time": 0.0,
+    "Actual Total Time": 0.0,
+    "Actual Rows": 0,
+    "Actual Loops": 0,
+    "Output": [
+     "nextval('opc_head_seq'::regclass)"
+    ],
+    "One-Time Filter": "((NOT $4) AND (NOT $5))",
+    "Shared Hit Blocks": 0,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 0,
+    "WAL FPI": 0,
+    "WAL Bytes": 0,
+    "Plans": [
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 5 (returns $4)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "refused",
+      "Alias": "refused",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 1,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Output": [
+       "refused.refused"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     },
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 6 (returns $5)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "claim_held",
+      "Alias": "claim_held",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 1,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Output": [
+       "claim_held.h"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     }
+    ]
+   },
+   {
+    "Node Type": "Result",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE parent",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Startup Cost": 8.16,
+    "Total Cost": 8.17,
+    "Plan Rows": 1,
+    "Plan Width": 1,
+    "Actual Startup Time": 0.0,
+    "Actual Total Time": 0.0,
+    "Actual Rows": 0,
+    "Actual Loops": 0,
+    "Output": [
+     "$7"
+    ],
+    "Shared Hit Blocks": 0,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 0,
+    "WAL FPI": 0,
+    "WAL Bytes": 0,
+    "Plans": [
+     {
+      "Node Type": "Index Only Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 8 (returns $7)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Scan Direction": "Forward",
+      "Index Name": "opc_checkpoints_root_latest",
+      "Relation Name": "checkpoints",
+      "Schema": "public",
+      "Alias": "checkpoints",
+      "Startup Cost": 0.14,
+      "Total Cost": 8.16,
+      "Plan Rows": 1,
+      "Plan Width": 0,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Index Cond": "((checkpoints.checkpoint_id = '1f1f6fbb-921d-6d02-804a-eec103268c8a'::text) AND (checkpoints.thread_id = 'gf-thread'::text))",
+      "Rows Removed by Index Recheck": 0,
+      "Heap Fetches": 0,
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     }
+    ]
+   },
+   {
+    "Node Type": "ModifyTable",
+    "Operation": "Update",
+    "Parent Relationship": "InitPlan",
+    "Subplan Name": "CTE claimed",
+    "Parallel Aware": false,
+    "Async Capable": false,
+    "Relation Name": "opc_thread_head",
+    "Schema": "public",
+    "Alias": "h_1",
+    "Startup Cost": 0.25,
+    "Total Cost": 8.3,
+    "Plan Rows": 1,
+    "Plan Width": 62,
+    "Actual Startup Time": 0.002,
+    "Actual Total Time": 0.002,
+    "Actual Rows": 0,
+    "Actual Loops": 1,
+    "Output": [
+     "1"
+    ],
+    "Shared Hit Blocks": 0,
+    "Shared Read Blocks": 0,
+    "Shared Dirtied Blocks": 0,
+    "Shared Written Blocks": 0,
+    "Local Hit Blocks": 0,
+    "Local Read Blocks": 0,
+    "Local Dirtied Blocks": 0,
+    "Local Written Blocks": 0,
+    "Temp Read Blocks": 0,
+    "Temp Written Blocks": 0,
+    "WAL Records": 0,
+    "WAL FPI": 0,
+    "WAL Bytes": 0,
+    "Plans": [
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 10 (returns $9)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "next_seq",
+      "Alias": "next_seq",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 8,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Output": [
+       "next_seq.v"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     },
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 11 (returns $10)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "next_seq",
+      "Alias": "next_seq_1",
+      "Startup Cost": 0.0,
+      "Total Cost": 0.02,
+      "Plan Rows": 1,
+      "Plan Width": 8,
+      "Actual Startup Time": 0.0,
+      "Actual Total Time": 0.0,
+      "Actual Rows": 0,
+      "Actual Loops": 0,
+      "Output": [
+       "next_seq_1.v"
+      ],
+      "Shared Hit Blocks": 0,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "WAL Records": 0,
+      "WAL FPI": 0,
+      "WAL Bytes": 0
+     },
+     {
+      "Node Type": "CTE Scan",
+      "Parent Relationship": "InitPlan",
+      "Subplan Name": "InitPlan 12 (returns $11)",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "CTE Name": "refused",
+      "Alias": "r
+
+B shipped
+  exec           n=500 p50=0.163 [0.160,0.167] p95=0.287 mean=0.178 sum=89.1
+  upd_time       n=500 p50=0.023 [0.023,0.024] p95=0.043 mean=0.025 sum=12.4
+  upd_wal        n=500 p50=72.000 [72.000,72.000] p95=73.000 mean=72.090 sum=36045.0
+  upd_dirtied    n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  nextval_loops  n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  seq_adv        n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  wal_total      n=500 p50=72.000 [72.000,72.000] p95=73.000 mean=72.090 sum=36045.0
+  dirtied_total  n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  plain_wall     n=2000 p50=0.760 [0.755,0.766] p95=1.163 mean=0.832 sum=1664.5
+
+B short
+  exec           n=500 p50=0.168 [0.164,0.173] p95=0.275 mean=0.185 sum=92.7
+  upd_time       n=500 p50=0.002 [0.002,0.002] p95=0.002 mean=0.002 sum=0.9
+  upd_wal        n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  upd_dirtied    n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  nextval_loops  n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  seq_adv        n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  wal_total      n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=3.614 sum=1807.0
+  dirtied_total  n=500 p50=0.000 [0.000,0.000] p95=0.000 mean=0.000 sum=0.0
+  plain_wall     n=2000 p50=0.885 [0.878,0.896] p95=1.350 mean=0.979 sum=1958.9
+
+B positive control (claiming arm, fresh read_id, token_seq=165, start seq 165): next_seq loops=[1] sequence advanced by 1
+
+B plain execute wall shipped vs short: 1.17x faster; p50 delta=-0.126 ms
+B EXPLAIN execution time shipped vs short: 1.03x faster; p50 delta=-0.005 ms
+
+host: {"nproc": 24, "mem_total_kb": 96437744, "load_per_core_peak": 0.252, "io_full_peak": 0.59, "contended": false, "note": "Coder agent workspace, sole job (issue 50 claimed-arm A/B)"}
+wall: 368s

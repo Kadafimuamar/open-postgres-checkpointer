@@ -70,6 +70,12 @@ bench-case *args:
 bench *args:
     @uv run python benchmarks/run_all.py --ledger {{args}}
 
+# A/B two commits (benchmarks/README.md): the four-arm case on a clean clone of each, run
+# base, fix, base, fix into the ledger, then one table of every repetition (also written
+# to the last run's _ab.md). `--summarize <dir>...` tables existing runs. Needs Docker.
+bench-ab *args:
+    @uv run python benchmarks/_ab.py {{args}}
+
 # Validate every committed run record under benchmarks/results/ against its schema. Runs no
 # benchmark and needs no database, so CI catches a drifted record without Postgres.
 bench-check:
