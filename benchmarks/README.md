@@ -182,6 +182,7 @@ project dependency (`uv run --with pycryptodome …`), and is skipped without it
 | File | Role |
 |---|---|
 | `run_all.py` | The runner: cases, harness discovery, summaries, the ledger and its validation |
+| `_ab.py` | `just bench-ab`: two commits interleaved, and the table of every repetition |
 | `_server.py` | The server: `DATABASE_URI`, else one throwaway testcontainer |
 | `_facts.py` | Server settings, host load, commit and dependency versions recorded with every result |
 | `_stats.py` | Quantiles, the median's interval and comparisons; refuses a latency cell with too few samples |
@@ -201,6 +202,28 @@ A speed or disk claim about this saver records:
   the effect of upstream's lock is not credited to our SQL;
 - **provenance:** a clean commit, an uncontended host, results in the ledger. A dirty or
   contended run is not quoted.
+
+### Comparing two commits (`just bench-ab`)
+
+An A/B between two commits runs both on one host, interleaved, and quotes the table it writes:
+
+    just bench-ab <base> <fix>                                 # every arm, as the rule asks
+    just bench-ab <base> <fix> -- --ks 1 --reps 3              # your harness arguments
+    just bench-ab --summarize <dir> <dir> ...                  # table runs already in the ledger
+
+It runs the `four-arm` case on a clean clone of each commit in the order base, fix, base, fix,
+so a drifting host does not land on one side only. Each run is an ordinary ledger directory,
+`<date>-<sha>-ab1` and `-ab2`, copied into `benchmarks/results/`. A failed run stops the A/B; its
+directory is copied to the temporary directory as `opc-ab-failed-<run>`, never into the ledger. With no harness arguments
+every arm runs, upstream with and without pipeline mode; arguments that narrow the arms narrow
+what the result can claim.
+
+It then prints one table over every repetition of every run and writes it to the last run's
+`_ab.md`: for each line, arm and metric, the number of repetitions, the median, min..max and
+spread (max - min) of base and of fix, and the change in the median. It lists each run's
+commit, verdict, `dirty`, `contended` and IO peak from its run record. Quote that file, not
+numbers worked out by hand. The table reads the per-repetition lines of `four_arm.py.out`
+(`rep=<n>`), because the cells files are not committed.
 
 ### Acceptance bars
 
@@ -233,6 +256,7 @@ connection.
 | `<harness>.cells.jsonl` | One `kind: "cell"` record per measured number. Raw data: gitignored and not committed |
 | `<harness>.context.json` | The facts handed to that harness |
 | `_env.json`, `_context.json` | The run envelope: selection, host before and after, installed distributions |
+| `_ab.md` | `just bench-ab`'s table, in the last run of an A/B |
 
     just bench-case four-arm --ledger           # a case into the ledger
     just bench                                  # the four-arm case into the ledger
