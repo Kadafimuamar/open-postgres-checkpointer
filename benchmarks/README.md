@@ -217,7 +217,7 @@ connection.
 |---|---|---|---|
 | 400-step plain graph | at least 3× smaller than upstream | within 1.25× of upstream | — |
 | 400-step `DeltaChannel` graph | no larger than 1.05× upstream with `DeltaChannel` | within 1.10× | — |
-| Concurrent threads on one saver (pool of 8) | — | at K=8, at most upstream's p50 and turns/s at least upstream's; at K=32, at most upstream's p50; turns/s at least upstream's from K=8 up. The 0.5× ratio, the self-relative ratio and client CPU per turn against upstream are reported, not judged | — |
+| Concurrent threads on one saver (pool of 8) | — | at K=8, at most upstream's p50 and turns/s at least upstream's; at K=32, at most upstream's p50; turns/s at least upstream's from K=8 up. The ratio to upstream's p50 stays reported (judged at 0.5× at K=32 before ADR-0048); the self-relative ratio and client CPU per turn against upstream are reported, not judged | — |
 | 1–10 MB message threads | plain graph at least 3× smaller than upstream at 1 MB and 8× at 10 MB; `DeltaChannel` graph no larger than 1.05× upstream with `DeltaChannel` | within 1.25× of upstream, on one saver kept across runs (`large_threads --warm`); the fresh-pool figure is reported beside it | — |
 | 50 threads of ~1 MB on one saver | — | — | RSS growth at most 2× the configured cache bound plus upstream's own growth |
 

@@ -34,15 +34,17 @@ runs, `18e81d7` first):
 | ours-core | 0.98× / 0.98× | 1.08× / 1.03× | 0.97× / 0.91× | 0.99× / 0.96× |
 
 The premium is patching's: `ours-core` sits near 1.0×. It buys 0.148× upstream's bytes on the
-400-step plain graph and 0.977× on the `DeltaChannel` graph. The same arm moved from 1.10× to
-1.23× between two uncontended runs.
+400-step plain graph and 0.977× on the `DeltaChannel` graph. Inside the `18e81d7` run the ratio
+is noisy: taken per repetition (ours against upstream in the same repetition), it spans 0.17 on
+the plain graph at K=8 (1.03–1.19×) and 0.12 on the `DeltaChannel` graph at K=32 (1.07–1.19×).
 
 ## Decision
 
 At K=32 on one saver, our `put` p50 (the median of the repetitions' p50s) must be at most
 upstream's, and our turns/s at least upstream's as before. This replaces "at most 0.5× upstream's
-p50"; both are targets, so as numbers they are `claimed`. The 0.5× ratio and the self-relative
-ratio stay reported.
+p50"; both are targets, so as numbers they are `claimed`. Our p50 as a ratio of upstream's,
+formerly judged at 0.5× and now at 1.0×, stays reported; the self-relative ratio (against our own
+K=1 p50) stays reported and is not judged.
 
 Client CPU per turn, compared with upstream at the same K, stays a reported number, not a bar.
 
@@ -54,19 +56,20 @@ Client CPU per turn, compared with upstream at the same K, stays a reported numb
   graph already sits at 0.84×.
 - **Client CPU per turn at most 1.0× upstream's** — rejected: patching spends client CPU to save
   disk by design, so ours fails it in every run.
-- **Client CPU per turn within a margin, such as 1.25×** — rejected: two uncontended runs of one
-  arm differ by 0.13, so a margin set from them either never fails or fails on noise. From K=8 up
-  our process is CPU-bound, so turns/s is about 1 / client CPU per turn and the turns/s bar
-  already fails once our CPU per turn passes about 1.3× upstream's on the `DeltaChannel` graph and
-  1.6× on the plain graph (`inferred` from the `18e81d7` run).
+- **Client CPU per turn within a margin, such as 1.25×** — rejected: the ratio spans up to 0.17
+  across the repetitions of one run, so a margin set from it either never fails or fails on noise.
+  From K=8 up our process is CPU-bound at a near-constant 1.05–1.09 cores, so turns/s is about
+  those cores / client CPU per turn. The turns/s bar therefore already fails once our CPU per turn
+  passes our cores / upstream's turns/s: at K=32 about 1.39× upstream's CPU per turn on the
+  `DeltaChannel` graph and 1.72× on the plain graph (`inferred` from the `18e81d7` run's medians).
 
 ## Consequences
 
 - Both runs above meet the K=32 bar on every arm (0.54–0.84×), and turns/s is 1.16–1.51×
   upstream's at K=32 in the `18e81d7` run.
 - The bar no longer asks the saver to beat what the pool of 8 and the benchmark process allow.
-  The 0.5× ratio, `pool_wait`, loop lag and client CPU per turn stay in the ledger, so a change in
-  any of them stays visible.
+  The ratio to upstream's p50, `pool_wait`, loop lag and client CPU per turn stay in the ledger,
+  so a change in any of them stays visible.
 - A rise in client CPU per turn cannot fail a run until it costs turns/s. On the `DeltaChannel`
   graph that margin is small (1.16× upstream's turns/s at K=32), so it is reported beside the bars.
 - The loop lag ours adds (5.6–8.8 ms p50 at K=32) falls on the caller's event loop and has no bar.
