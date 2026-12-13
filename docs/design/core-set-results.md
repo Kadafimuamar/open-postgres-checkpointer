@@ -469,7 +469,7 @@ ledgers `2026-12-13-66c50f9-i49b9` and `…-i49b9b`. Value storage in KB as abov
 
 ### Small-value reads, 2026-12-13 — measured, cause `inferred`
 
-Benchmark 9 again at `8a651ec` (#81), two runs on two Coder workspaces, each `contended: false`
+Benchmark 9 again at `8a651ec` (#81), two runs on two Coder workspaces one after the other, each `contended: false`
 (24 CPUs; IO `full` peak 0.14 and 0.32): ledgers `2026-12-13-8a651ec-i81r1` and `…-i81r2`.
 `aget_tuple` p50, upstream / ours, in ms, and ours ÷ upstream within the same run; each p50
 is 20 reads:
@@ -498,11 +498,14 @@ is 20 reads:
   20 reads are slower on both savers. The p50 is the mean of the 10th and 11th of 20, two places
   from that mode, which explains why a p50 can move by a factor of 2 between runs
   (**`inferred`** from the local cells files, which are not committed).
-- **Cause of the steady-state gap: our read statement is planned on every call**
-  (**`inferred`** from a scratch probe on `scratch200` on both workspaces, outside the ledger;
-  its numbers are in the follow-up issue to #81). After its first 5 executions, Postgres keeps a generic plan for
-  upstream's statement. It never keeps one for `GET_LATEST_SQL`, because the generic plan's
+- **Cause of the steady-state gap on `scratch200`: our read statement is planned on every
+  call** (**`inferred`** from a scratch probe on `scratch200` on both workspaces, outside the
+  ledger; its numbers are in the follow-up issue to #81). After its first 5 executions,
+  Postgres keeps a generic plan for upstream's statement. It never keeps one for
+  `GET_LATEST_SQL`, because the generic plan's
   estimate is about 120 times the custom plan's. The generic plan is also really slow when it
   is forced. Executing our statement takes less time than executing upstream's. The difference
   is the planning on each read, together with the codec-thread hop. A fix changes base read SQL
-  or how it is prepared, and has its own issue.
+  or how it is prepared, and has its own issue. A read that carries cached bases runs
+  `GET_LATEST_SKIP_SQL` instead (`aio.py`, `aget_tuple`); the probe did not measure it, so
+  whether the other variants' gap has the same cause is open.
