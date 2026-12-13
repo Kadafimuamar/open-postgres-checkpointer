@@ -24,6 +24,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import run_all
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -135,12 +137,7 @@ def summarize(dirs: Sequence[Path]) -> str:
         "",
     ]
     for d, r in zip(dirs, records, strict=True):
-        host = r["host"]
-        lines.append(
-            f"- `{d.name}`: {r['commit']['short_sha']}, {r['verdict']}, "
-            f"dirty={r['commit']['dirty']}, contended={host['contended']}, "
-            f"io full peak={host.get('io_full_peak')}, `{r['cmd']}`"
-        )
+        lines.append(f"- `{d.name}`: {run_all.provenance(r)}")
     lines += [
         "",
         "Every repetition of every run: n, median, min..max and spread (max - min) per"
