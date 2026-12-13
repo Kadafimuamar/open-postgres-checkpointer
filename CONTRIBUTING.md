@@ -96,8 +96,8 @@ just test-int        # pytest tests/integration -m integration
 
 ## Release process
 
-Releases are tag-driven: pushing a `v*` tag runs `.github/workflows/release.yml`. To cut a
-release:
+A release runs `.github/workflows/release.yml`, started either by pushing a `v*` tag or
+from the Actions tab with two buttons (below). To cut a release by tag:
 
 1. Set the version in `src/open_postgres_checkpointer/__version__.py` (the build backend
    reads it from there), in PEP 440 form: `1.2.3`, or `1.2.3rc1` / `1.2.3b1` / `1.2.3a1`
@@ -117,10 +117,24 @@ release:
    git push origin v1.2.3
    ```
 
+Or from the Actions tab, with no tag pushed by hand:
+
+1. **Actions → prepare release → Run workflow**, with the version (`1.2.3`, `1.2.3rc1`) or
+   empty for the next patch version. It runs `scripts/prepare-release.sh` on `main`, which
+   does steps 1 and 2 (run it locally to see the same edits), and pushes the result to a
+   `release/v1.2.3` branch. The run's summary links to the pull request to open: open it
+   (a push made by a workflow token starts no CI), check step 3, and merge it when green.
+2. **Actions → release → Run workflow** on `main`, once CI on the merge commit is green.
+   It releases `main` as it is, taking the version from `__version__`, and refuses a
+   version that is already tagged. The run creates the `v` tag itself, after the checks
+   below and before PyPI, so a run that fails earlier leaves no tag and can simply be run
+   again.
+
 The workflow then:
 
 1. **build** — refuses the tag unless the tagged commit is on the default branch, the
-   tag is `v` + `__version__`, the version has one of the forms in step 1,
+   tag is `v` + `__version__` (a manual run: unless it runs on `main` and `v` +
+   `__version__` is not yet tagged), the version has one of the forms in step 1,
    `CHANGELOG.md` has that version's section and nothing under `## [Unreleased]`, and
    `gh` is on the runner. Then it runs a reproducible `uv build --no-sources` (pinned via
    `SOURCE_DATE_EPOCH`) and validates the wheel and sdist with `check-wheel-contents` and
@@ -133,9 +147,12 @@ The workflow then:
    ([ADR-0006](docs/adr/0006-postgres-matrix.md)).
 3. **attest** — generates GitHub SLSA build provenance attestations (`actions/attest-build-provenance`)
    for the wheel and sdist, verifiable via `gh attestation verify`.
-4. **publish-pypi** — every tag, pre-releases included: uploads to PyPI through trusted
+4. **tag** — on a manual run only: creates the `v` tag on the released commit.
+   `protect-release-tags` restricts updating and deleting `v*` tags, not creating them
+   (`scripts/configure-github-repo.sh`), so the workflow's own token can.
+5. **publish-pypi** — every tag, pre-releases included: uploads to PyPI through trusted
    publishing (with automatic PEP 740 digital attestations), in the `pypi` environment.
-5. **github-release** — creates the GitHub Release for the tag with the sdist, the wheel,
+6. **github-release** — creates the GitHub Release for the tag with the sdist, the wheel,
    `SHA256SUMS`, and the CHANGELOG section, marked a pre-release for `a`, `b` and `rc`
    versions.
 

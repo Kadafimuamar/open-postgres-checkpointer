@@ -1,12 +1,15 @@
 name: release
 
-# A pushed `v*` tag on a commit of main runs CI and the PostgreSQL matrix on it, builds the sdist and wheel once,
-# publishes them through PyPI trusted publishing, then opens the GitHub Release. The `pypi`
-# environment and its trusted publisher are configured on GitHub and PyPI, not here
-# (CONTRIBUTING.md, "Release process").
+# A pushed `v*` tag on a commit of main, or a manual run on main (button 2 after the
+# prepare-release workflow), runs CI and the PostgreSQL matrix on that commit, builds the
+# sdist and wheel once, publishes them through PyPI trusted publishing, then opens the
+# GitHub Release. A manual run takes its version from __version__ and creates the tag itself,
+# after every check and before PyPI. The `pypi` environment and its trusted publisher are
+# configured on GitHub and PyPI, not here (CONTRIBUTING.md, "Release process").
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -28,6 +31,7 @@ jobs:
       contents: read  # actions/checkout
     outputs:
       prerelease: ${{ steps.version.outputs.prerelease }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -50,10 +54,21 @@ jobs:
         id: version
         run: |
           version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/open_postgres_checkpointer/__version__.py)
-          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            # A manual run releases main as it is; the tag job creates the tag.
+            if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+              echo "::error::run the release workflow on main, not ${GITHUB_REF}"
+              exit 1
+            fi
+            if git rev-parse -q --verify "refs/tags/v${version}" > /dev/null; then
+              echo "::error::v${version} is already tagged; run prepare release for a new version"
+              exit 1
+            fi
+          elif [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} does not match __version__ ${version}"
             exit 1
           fi
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
           # Only the forms CONTRIBUTING.md documents: 1.2.3, or 1.2.3a1 / 1.2.3b1 / 1.2.3rc1.
           if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
             echo "::error::__version__ ${version} is not N.N.N or N.N.N followed by aN, bN or rcN"
@@ -67,8 +82,10 @@ jobs:
       - name: Extract the release notes from CHANGELOG.md
         # Here, not in github-release: a missing section must stop the run before PyPI
         # takes the version for good.
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           mkdir notes
           # The section headed "## [<version>]", up to the next "## [".
           awk -v head="## [${version}]" '
@@ -144,9 +161,30 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
 
-  publish-pypi:
-    # Every tag, pre-releases included.
+  tag:
+    # A manual run creates the tag here: after every check, before PyPI takes the version,
+    # so a refused or failed run leaves neither. A token-made tag starts no second run.
+    if: github.event_name == 'workflow_dispatch'
     needs: [build, ci, pg-matrix, attest]
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: write  # create the tag ref
+    steps:
+      - name: Create the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" > /dev/null
+          echo "Created ${TAG} at ${GITHUB_SHA}"
+
+  publish-pypi:
+    # Every tag, pre-releases included. Runs when `tag` is skipped (a pushed tag), not when
+    # any job it needs failed.
+    if: ${{ !cancelled() && !failure() }}
+    needs: [build, ci, pg-matrix, attest, tag]
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     environment:
@@ -164,6 +202,8 @@ jobs:
           skip-existing: true
 
   github-release:
+    # As publish-pypi: `tag`, an ancestor, is skipped on a pushed tag.
+    if: ${{ !cancelled() && !failure() }}
     needs: [build, publish-pypi]
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
@@ -186,12 +226,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           flags=()
           if [ "${PRERELEASE}" = "true" ]; then flags+=(--prerelease); fi
-          gh release create "${GITHUB_REF_NAME}" dist/* \
+          gh release create "${TAG}" dist/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "${GITHUB_REF_NAME}" \
+            --title "${TAG}" \
             --notes-file notes/notes.md \
             --verify-tag \
             "${flags[@]}"
