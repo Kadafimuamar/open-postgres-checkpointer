@@ -41,6 +41,7 @@ Each case is one harness plus its arguments, declared once in `CASES` in `run_al
 | `small-values` | `core_set.py --benches 9` | Tiny appends, 200 B–2 KB dicts, values either side of 256 B, wide states |
 | `listing` | `list_index.py` | Thread listing at 1,000–100,000 threads, and the write cost of its index |
 | `soak` | `soak.py` | 3 hours of 16 threads at once of a tool-calling agent (a subgraph, interrupts, `Send`) on our saver: RSS, `stats()`, `ext` reads and database bytes each minute, then `opc-calibrate` |
+| `turn-profile` | `turn_profile.py` | One `DeltaChannel` chat thread (K=1) per arm: each turn's wall time split over the saver calls in flight, the history statements' plan counts and `EXPLAIN` times; disk of a 400-turn thread with pending writes compressed and plain |
 
 The core-set benchmark results are recorded in
 [core-set-results.md](../docs/design/core-set-results.md).
@@ -56,6 +57,7 @@ later value of a flag wins. Every harness lists its flags with `--help`, for exa
 | `core_set.py` | `--benches`, and per benchmark: `--big-mb`, `--big-steps`, `--change-steps`, `--long-steps`, `--long-every`, `--deep-steps`, `--fleet-threads`, `--fleet-mb`, `--mice`, `--elephant-mb`, `--burst`, `--sup-steps`, `--fanout`, `--retain-steps`, `--small-steps`, `--small-bytes`, `--cache-mb` |
 | `list_index.py` | `--ns`, `--reps`, `--ks`, `--conc-steps`, `--fanout`, `--list-threads`, `--list-per-thread`, `--list-hot` |
 | `soak.py` | `--minutes`, `--threads` threads at once, `--sample-s` |
+| `turn_profile.py` | `--steps` turns per thread, `--reps`, `--disk-n` turns of the disk thread |
 
 Runner flags go before the `--`: `--pg VERSION`, `--ledger`, `--tag NAME`,
 `--timeout SEC` (each case has its own default; a harness run by name gets its longest

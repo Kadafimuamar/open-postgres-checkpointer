@@ -154,6 +154,13 @@ CASES: dict[str, Case] = {
         "an agent graph (tools, a subgraph, interrupts, Send) on our saver for 3 hours,"
         " sampled every minute; then opc-calibrate",
     ),
+    "turn-profile": Case(
+        "turn_profile.py",
+        (),
+        _HOUR,
+        "one DeltaChannel chat thread: each turn's wall time per saver call, history"
+        " plans and EXPLAIN; disk with pending writes compressed and plain",
+    ),
 }
 
 #: ``just bench [all|<harness>]`` without ``--timeout``, for a harness no case names.
