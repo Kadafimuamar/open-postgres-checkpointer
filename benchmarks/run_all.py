@@ -53,7 +53,7 @@ import _server
 import _stats
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     import psycopg
 
@@ -451,11 +451,13 @@ def check_baseline(dirs: list[Path]) -> int:
     """Judge a fanned-out :data:`BASELINE`: one passing, clean, uncontended run of each case,
     all at one commit; print each run, then the wall time beside the longest run.
 
-    A run's case is the one its ``_env.json`` ``selection`` names. A run record has no start
-    time, so a run's start is derived as its ``ts`` (the end) minus its ``duration_s``.
+    A run's case is the one its ``_env.json`` ``selection`` names, and its record's command
+    must be that case's, with no arguments added. Of several runs of a case, the latest is
+    judged and the others are superseded. A run record has no start time, so a run's start
+    is derived as its ``ts`` (the end) minus its ``duration_s``.
     """
     problems: list[str] = []
-    runs: dict[str, tuple[Path, dict[str, Any]]] = {}
+    found: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
     for d in dirs:
         env = d / "_env.json"
         selection = (
@@ -463,18 +465,29 @@ def check_baseline(dirs: list[Path]) -> int:
             if env.is_file()
             else ""
         )
-        case = selection.removeprefix("case ")
+        case = selection.removeprefix("case ") if selection.startswith("case ") else ""
         records = [
             json.loads(p.read_text(encoding="utf-8"))
             for p in sorted(d.glob("*.json"))
             if _is_record(p)
         ]
-        if case not in BASELINE or case in runs or len(records) != 1:
+        if case not in BASELINE or len(records) != 1:
+            problems.append(f"{d.name}: not one run of a baseline case ({selection!r})")
+            continue
+        expected = _command(CASES[case].harness, CASES[case].args)
+        if records[0]["cmd"] != expected:
             problems.append(
-                f"{d.name}: not one run of a new baseline case ({selection!r})"
+                f"{d.name}: ran `{records[0]['cmd']}`, not case {case}'s `{expected}`"
             )
             continue
-        runs[case] = (d, records[0])
+        found.setdefault(case, []).append((d, records[0]))
+    runs: dict[str, tuple[Path, dict[str, Any]]] = {}
+    for case, case_runs in found.items():
+        *older, runs[case] = sorted(
+            case_runs, key=lambda run: datetime.fromisoformat(run[1]["ts"])
+        )
+        for d, _ in older:
+            sys.stdout.write(f"{d.name}: superseded by a later run of {case}\n")
     problems += [f"{case}: no run" for case in BASELINE if case not in runs]
     spans: list[tuple[float, float]] = []
     for d, r in runs.values():
@@ -560,6 +573,11 @@ def _failure_snippet(output: str) -> str:
 HOST_SAMPLE_S = 10.0
 
 
+def _command(harness: str, args: Sequence[str]) -> str:
+    """The command a run record names for *harness* run with *args*."""
+    return "uv run python " + shlex.join([f"benchmarks/{harness}", *args])
+
+
 def _run_one(
     path: Path,
     extra_args: list[str],
@@ -581,7 +599,7 @@ def _run_one(
     label = label or name
     cells_path = run_dir / f"{label}.cells.jsonl"
     out_path = run_dir / f"{label}.out"
-    cmd = "uv run python " + shlex.join([f"benchmarks/{name}", *extra_args])
+    cmd = _command(name, extra_args)
 
     suite_start = context["_samples"]["start"]
     now = _facts.host_sample()

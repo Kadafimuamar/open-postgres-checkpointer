@@ -314,12 +314,14 @@ case. Benchmark 3 runs as its six threads, which are most of the baseline's time
 2. **Collect** each run as in step 2 above.
 3. **Check** the collected directories:
 
-       uv run python benchmarks/run_all.py --check-baseline benchmarks/results/<date>-<sha>-*
+       uv run python benchmarks/run_all.py --check-baseline benchmarks/results/*-<sha>-*
 
-   It prints each run's provenance and length, then the wall time beside the longest run. It
-   exits 1 when a case has no run or two, the runs are of more than one commit, or a run
-   failed, is dirty or is contended (`contended` `null` included). Re-run each run it names on
-   a new workspace, then check again.
+   It prints each run's provenance and length, then the wall time beside the longest run. Of
+   several runs of a case it judges the latest, so a re-run on a later day supersedes the
+   first. It exits 1 when a case has no run, the runs are of more than one commit, or a run
+   ran other than its case's own command (arguments after `--` included), failed, is dirty or
+   is contended (`contended` `null` included). Re-run each run it names on a new workspace,
+   then check again.
 
 ### Acceptance bars
 

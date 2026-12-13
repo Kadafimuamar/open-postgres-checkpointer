@@ -641,7 +641,9 @@ def _baseline_ledger(tmp_path: Path, **changed: object) -> list[Path]:
             "verdict": "PASS",
             "duration_s": 100.0,
             "ts": f"2026-12-13T00:{i // 6:02d}:{i % 6 * 10:02d}+00:00",
-            "cmd": "c",
+            "cmd": run_all._command(
+                run_all.CASES[case].harness, run_all.CASES[case].args
+            ),
             "commit": {"sha": "a" * 40, "short_sha": "aaaaaaa", "dirty": False},
             "host": {"contended": False, "io_full_peak": 0.1},
         }
@@ -690,6 +692,47 @@ def test_check_baseline_names_the_case_from_the_run_not_the_dir(
     out = capsys.readouterr().out
     assert f"PROBLEM {run_all.BASELINE[0]}: no run" in out
     assert (
-        f"PROBLEM {dirs[0].name}: not one run of a new baseline case ('case core')"
-        in out
+        f"PROBLEM {dirs[0].name}: not one run of a baseline case ('case core')" in out
+    )
+
+
+def test_check_baseline_refuses_a_run_with_arguments_added(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = run_all.CASES[run_all.BASELINE[0]]
+    cmd = run_all._command(case.harness, [*case.args, "--long-steps", "500"])
+    assert run_all.check_baseline(_baseline_ledger(tmp_path, cmd=cmd)) == 1
+    assert f"ran `{cmd}`, not case {run_all.BASELINE[0]}'s" in capsys.readouterr().out
+
+
+def test_check_baseline_refuses_a_harness_run_by_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dirs = _baseline_ledger(tmp_path)
+    (dirs[0] / "_env.json").write_text(json.dumps({"selection": run_all.BASELINE[0]}))
+    assert run_all.check_baseline(dirs) == 1
+    assert f"PROBLEM {run_all.BASELINE[0]}: no run" in capsys.readouterr().out
+
+
+def test_check_baseline_judges_the_latest_run_of_a_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A contended run and its later re-run, listed first so path order would judge the re-run."""
+    dirs = _baseline_ledger(tmp_path)
+    old = dirs[0].with_name("2026-12-12-abc1234-" + run_all.BASELINE[0])
+    dirs[0].rename(old)
+    record = json.loads((old / "x.py.json").read_text())
+    (old / "x.py.json").write_text(
+        json.dumps(
+            {**record, "ts": "2026-12-12T00:00:00+00:00", "host": {"contended": True}}
+        )
+    )
+    rerun = dirs[0]
+    rerun.mkdir()
+    for f in old.iterdir():
+        (rerun / f.name).write_text(f.read_text())
+    (rerun / "x.py.json").write_text(json.dumps(record))
+    assert run_all.check_baseline([rerun, *dirs[1:], old]) == 0
+    assert f"{old.name}: superseded by a later run of {run_all.BASELINE[0]}" in (
+        capsys.readouterr().out
     )
