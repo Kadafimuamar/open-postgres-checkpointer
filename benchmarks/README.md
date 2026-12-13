@@ -187,6 +187,7 @@ project dependency (`uv run --with pycryptodome …`), and is skipped without it
 | `_stats.py` | Quantiles, the median's interval and comparisons; refuses a latency cell with too few samples |
 | `_greenfield.py` | Shared machinery: arms, workloads, the synthetic conversation, the byte measurement |
 | `results/schema.json` | JSON Schema for every ledger record |
+| `coder_run.py` | Starts a ledger run detached on a Coder workspace, with its manifest ([below](#detached-runs-on-coder)) |
 
 ## The benchmark rule
 
@@ -201,6 +202,53 @@ A speed or disk claim about this saver records:
   the effect of upstream's lock is not credited to our SQL;
 - **provenance:** a clean commit, an uncontended host, results in the ledger. A dirty or
   contended run is not quoted.
+
+### Detached runs on Coder
+
+An ephemeral Coder workspace is the uncontended host (AGENTS.md, "Where to run it"). The agent
+that starts a run does not wait for it: it starts the run, keeps the manifest and hands back. A
+collector (the same agent later, or another one) finishes the run, whether it passed or failed.
+Every step is an MCP call (the `coder-workspaces` skill). `benchmarks/coder_run.py` is the only
+part that runs on the workspace.
+
+1. **Start.** Create the workspace (template `agent`, `persistence: "ephemeral"`,
+   `docker: "true"`, the public repo as `git_repo`). Check out the commit, run
+   `uv sync --locked --all-groups`, then make one call from the checkout:
+
+       uv run python benchmarks/coder_run.py start --case supervisor --tag mytag
+
+   It takes the arguments of `just bench`, starts `run_all.py --ledger` with them in a session
+   of its own, writes `~/opc-bench/manifest.json`, prints it and returns. Put the printed
+   manifest in your handback, then hand back.
+2. **Collect.** Run each step even after a failed run:
+   1. `uv run python benchmarks/coder_run.py wait` returns when the run is over and prints its
+      exit record (`exit_code`, `finished_at`). If the run is still going after `--timeout`
+      seconds (default 240, under the 300 s cap of one MCP call), it exits 1. Then hand back
+      and collect later; do not loop on it.
+   2. `coderfiles-download` with the manifest's `ledger_dir` (and `log` too, if the run
+      failed). Run the curl it returns, piped into `tar -x -C benchmarks/results`.
+   3. `just bench-check` validates the new run record.
+   4. Delete the workspace with the manifest's `delete` call. Then check that
+      `coder_list_workspaces` no longer lists it.
+
+The manifest (`~/opc-bench/manifest.json` on the workspace):
+
+| Field | What |
+|---|---|
+| `workspace` | `name` and `id` of the workspace, from `CODER_WORKSPACE_NAME` and `CODER_WORKSPACE_ID` |
+| `commit` | The full sha the run is on |
+| `cwd`, `command` | Where the run started and the exact command (`run_all.py --ledger <args>`) |
+| `ledger_dir` | The ledger directory the run writes, `benchmarks/results/<UTC date>-<short sha>[-<tag>]` |
+| `log` | The runner's stdout and stderr, `~/opc-bench/run.log` |
+| `exit` | The exit record that the run writes when it ends, `~/opc-bench/exit.json` |
+| `started_at` | UTC time of the start |
+| `delete` | The MCP tool and arguments that delete the workspace |
+| `pid` | The detached process. `wait` reports a run as over if this process ended without an exit record (for example, it was killed) |
+
+A workspace holds one run: `start` refuses when a manifest is already there. Setup on a fresh
+workspace takes about 18 s: the workspace is ready, with the repo cloned, 6.5 s after it is
+created; then `uv sync` takes 7.3 s and the `postgres:16` pull 4.2 s (seen 2026-12-13). A
+prebuilt image would save only the last 11.5 s.
 
 ### Acceptance bars
 
