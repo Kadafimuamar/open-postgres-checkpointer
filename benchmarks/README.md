@@ -208,8 +208,9 @@ A speed or disk claim about this saver records:
   the effect of upstream's lock is not credited to our SQL; planner statistics a fixed
   condition of each timed run (`four_arm.py`, `turn_profile.py`, and `list_index.py`'s
   sequential runs; not yet the other harnesses): the run's first quarter of turns is not
-  timed, then its tables are analysed (`ANALYZE`), so a plan never depends on when autovacuum
-  arrives. The
+  timed, then its tables are analysed (`ANALYZE`), so the timed turns start with statistics
+  whether or not autovacuum has reached the tables yet. Autovacuum stays on, so it can
+  analyse them again during the timed turns. The
   never-analysed case is its own workload, `W-delta-nostats` (autovacuum off on its tables).
   The `.out` header states the condition and the run record's `server.settings` the
   server's `autovacuum`;

@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
 gf = importlib.import_module("_greenfield")
 s1 = importlib.import_module("four_arm")
 s6 = importlib.import_module("list_index")
+tp = importlib.import_module("turn_profile")
 core_set = importlib.import_module("core_set")
 
 if TYPE_CHECKING:
@@ -342,16 +343,22 @@ async def test_a_no_statistics_cell_turns_autovacuum_off_on_every_table(
     assert seen == [(True,)]
 
 
+def _warm_up(monkeypatch: pytest.MonkeyPatch, warm: int) -> None:
+    """Make every harness leave its first ``warm`` turns untimed."""
+
+    def warmup_turns(turns: int) -> int:
+        return warm
+
+    monkeypatch.setattr(gf, "warmup_turns", warmup_turns)
+
+
 async def test_the_sync_section_times_only_its_turns_after_an_analysed_warm_up(
     postgres_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """four_arm's sync savers follow the same statistics condition as its async cells."""
 
     async def timed_puts(warm: int) -> tuple[int, Any]:
-        def warmup_turns(turns: int) -> int:
-            return warm
-
-        monkeypatch.setattr(gf, "warmup_turns", warmup_turns)
+        _warm_up(monkeypatch, warm)
         uri = await gf.new_db(postgres_uri, f"sync_warm_{warm}")
         puts, _, _ = await asyncio.to_thread(s1._sync_run, uri, "ours sync", 4, 1)
         stats = await fetch(uri, _STATS_ROWS)
@@ -361,6 +368,34 @@ async def test_the_sync_section_times_only_its_turns_after_an_analysed_warm_up(
     all_turns, _ = await timed_puts(0)
     half, stats = await timed_puts(2)
     assert (half * 2, stats[0][0] > 0) == (all_turns, True)
+
+
+async def test_the_concurrent_section_times_only_its_turns_after_the_warm_up(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each thread's warm-up turns are driven untimed and still round-trip."""
+    lats: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(s1, "_cell", _recorder([]))
+    monkeypatch.setattr(s1, "_lat", _recorder(lats))
+
+    async def timed_puts(warm: int) -> int:
+        _warm_up(monkeypatch, warm)
+        lats.clear()
+        await s1.concurrent(postgres_uri, {"W-graph": ("ours",)}, k=2, steps=4, reps=1)
+        return sum(len(v) for _, _, m, v in lats if m == "aput_ms:rep0")
+
+    all_turns = await timed_puts(0)
+    assert await timed_puts(2) * 2 == all_turns
+
+
+async def test_turn_profile_times_only_its_turns_after_the_warm_up(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warm-up's saver calls are not in the profile's spans."""
+    _warm_up(monkeypatch, 2)
+    run, *_ = await tp._one_run(postgres_uri, gf.ARMS["ours"], "W-delta", 4, 0)
+    first_timed = run.turns[0][0]
+    assert (len(run.turns), [s for s in run.spans if s.start < first_timed]) == (2, [])
 
 
 async def test_open_saver_closes_the_core_savers_codec_thread(fresh_db: str) -> None:
