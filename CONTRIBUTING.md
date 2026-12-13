@@ -128,9 +128,7 @@ Or from the Actions tab, with no tag pushed by hand:
    It releases `main` as it is, taking the version from `__version__`, and refuses a
    version that is already tagged. The run creates the `v` tag itself, after the checks
    below and before PyPI, so a run that fails earlier leaves no tag and can simply be run
-   again. Its `ci` and `pg-matrix` jobs share their concurrency queue with `main`'s own
-   CI and weekly sweep: one shown as cancelled lost its place in that queue, so re-run
-   the failed jobs.
+   again.
 
 The workflow then:
 

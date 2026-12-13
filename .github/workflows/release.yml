@@ -164,6 +164,7 @@ jobs:
   tag:
     # A manual run creates the tag here: after every check, before PyPI takes the version,
     # so a refused or failed run leaves neither. A token-made tag starts no second run.
+    if: github.event_name == 'workflow_dispatch'
     needs: [build, ci, pg-matrix, attest]
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -171,7 +172,6 @@ jobs:
       contents: write  # create the tag ref
     steps:
       - name: Create the tag
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
@@ -181,7 +181,9 @@ jobs:
           echo "Created ${TAG} at ${GITHUB_SHA}"
 
   publish-pypi:
-    # Every tag, pre-releases included.
+    # Every tag, pre-releases included. Runs when `tag` is skipped (a pushed tag), not when
+    # any job it needs failed.
+    if: ${{ !cancelled() && !failure() }}
     needs: [build, ci, pg-matrix, attest, tag]
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
@@ -200,6 +202,8 @@ jobs:
           skip-existing: true
 
   github-release:
+    # As publish-pypi: `tag`, an ancestor, is skipped on a pushed tag.
+    if: ${{ !cancelled() && !failure() }}
     needs: [build, publish-pypi]
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10

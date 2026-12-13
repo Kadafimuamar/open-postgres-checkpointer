@@ -13,7 +13,8 @@ permissions: {}
 concurrency:
   # Serialise a manual dispatch against a running sweep so they don't double-book a
   # self-hosted runner; don't cancel an in-flight run.
-  group: pg-version-matrix-${{ github.ref }}
+  # github.workflow is the caller's name under workflow_call, keeping release.yml's run apart.
+  group: pg-version-matrix-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:

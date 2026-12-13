@@ -36,12 +36,11 @@ fi
   refuse "$version is not N.N.N or N.N.N followed by aN, bN or rcN"
 [[ "$version" != "$current" ]] || refuse "$version is already the current version"
 ! grep -qF "## [$version]" "$changelog" || refuse "$changelog already has a ## [$version] section"
-grep -qx '## \[Unreleased\]' "$changelog" || refuse "$changelog has no ## [Unreleased] line"
 # release.yml refuses a release whose notes are empty.
 awk 'index($0, "## [Unreleased]") == 1 { found = 1; next }
      found && /^## \[/ { exit }
      found { print }' "$changelog" | grep -q '[^[:space:]]' ||
-  refuse "nothing under ## [Unreleased] in $changelog to release"
+  refuse "no ## [Unreleased] entries in $changelog to release"
 
 sed -i "s/^__version__ = \".*\"$/__version__ = \"$version\"/" "$version_file"
 grep -qx "__version__ = \"$version\"" "$version_file" || refuse "could not set __version__ in $version_file"
