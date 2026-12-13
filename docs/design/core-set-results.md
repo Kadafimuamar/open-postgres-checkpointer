@@ -466,3 +466,43 @@ ledgers `2026-12-13-66c50f9-i49b9` and `…-i49b9b`. Value storage in KB as abov
 - **`wide50` is slower in both runs:** 7.09 and 5.08 ms against 1.99 and 2.08 ms (2.4–3.6×). That
   is close to `scratch512`'s 2.6–3.1× with a single compressed value, so the number of frames
   decompressed per read does not explain it on its own (**`inferred`**; not profiled).
+
+### Small-value reads, 2026-12-13 — measured, cause `inferred`
+
+Benchmark 9 again at `8a651ec` (#81), two runs on two Coder workspaces, each `contended: false`
+(24 CPUs; IO `full` peak 0.14 and 0.32): ledgers `2026-12-13-8a651ec-i81r1` and `…-i81r2`.
+`aget_tuple` p50, upstream / ours, in ms, and ours ÷ upstream within the same run; each p50
+is 20 reads:
+
+| Variant | Run 1 | Run 2 |
+|---|---|---|
+| `tiny-append`, plain | 5.55 / 5.41 (0.97×) | 4.84 / 5.95 (1.23×) |
+| `tiny-append`, `DeltaChannel` | 4.86 / 6.29 (1.29×) | 5.42 / 5.37 (0.99×) |
+| `scratch200` | 1.21 / 1.50 (1.24×) | 1.45 / 1.43 (0.99×) |
+| `scratch256` | 1.31 / 1.61 (1.23×) | 1.16 / 1.73 (1.49×) |
+| `scratch512` | 1.43 / 2.16 (1.51×) | 1.28 / 1.98 (1.55×) |
+| `scratch1024` | 1.34 / 1.92 (1.43×) | 1.47 / 2.02 (1.37×) |
+| `scratch2048` | 1.40 / 1.82 (1.30×) | 1.38 / 1.71 (1.24×) |
+| `edge` | 1.82 / 1.71 (0.94×) | 1.32 / 2.28 (1.73×) |
+| `wide200` | 4.41 / 4.95 (1.12×) | 5.41 / 4.43 (0.82×) |
+| `wide50` | 1.79 / 3.62 (2.02×) | 2.40 / 3.11 (1.30×) |
+
+- **The reads already had planner statistics.** Benchmark 9 does not use the warm-up and
+  `ANALYZE` condition of #71, but `core_set.py` measures disk (`VACUUM (ANALYZE)`) before
+  its reads at every measurement point. So the reads in this table and in `i49b9` ran after
+  `ANALYZE`, and the gap is not a missing-statistics artifact.
+- **Ours is still slower in 15 of the 20 cells**, by 1.12–2.02× in those 15. In `i49b9` the
+  ratio went as high as 3.81×.
+- **Each p50 sits next to a second mode.** `VACUUM (ANALYZE)` makes Postgres plan every
+  prepared statement again, once on each of the 8 pool connections, and so the first 8 of the
+  20 reads are slower on both savers. The p50 is the mean of the 10th and 11th of 20, two places
+  from that mode, which explains why a p50 can move by a factor of 2 between runs
+  (**`inferred`** from the local cells files, which are not committed).
+- **Cause of the steady-state gap: our read statement is planned on every call**
+  (**`inferred`** from a scratch probe on `scratch200` on both workspaces, outside the ledger;
+  its numbers are in the follow-up issue to #81). After its first 5 executions, Postgres keeps a generic plan for
+  upstream's statement. It never keeps one for `GET_LATEST_SQL`, because the generic plan's
+  estimate is about 120 times the custom plan's. The generic plan is also really slow when it
+  is forced. Executing our statement takes less time than executing upstream's. The difference
+  is the planning on each read, together with the codec-thread hop. A fix changes base read SQL
+  or how it is prepared, and has its own issue.
