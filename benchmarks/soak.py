@@ -282,7 +282,11 @@ async def sample(i: int, t0: float, saver: Any, uri: str, run: Run) -> dict[str,
         db_bytes = (await cur.fetchone() or (0,))[0]
     # Counters, windows, memory and stats in one snapshot, after the ext reads, so a
     # slow export cannot skew one half of a per-minute rate.
-    puts, saver.puts, saver.write_calls, saver.history_calls = saver.put_ms, [], [], []
+    # Drained in place: an in-flight call appends to the list it got when it started, so
+    # swapping in a new list would drop it from both windows.
+    puts = saver.put_ms
+    for calls in (saver.puts, saver.write_calls, saver.history_calls):
+        calls.clear()
     turn_ms, run.turn_ms = run.turn_ms, []
     point |= {
         "t_s": round(time.monotonic() - t0, 1),
