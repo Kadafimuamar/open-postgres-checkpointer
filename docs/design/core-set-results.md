@@ -9,7 +9,7 @@ our side tables and indexes included. "Ours / up" is ours divided by upstream on
 Every run below is `measured` before public release; their ledgers are not in this repository,
 and `just bench-case` reproduces the benchmarks (`benchmarks/README.md`). A run is named here by a
 short label. The exception is [After optimization waves 1 and 2](#after-optimization-waves-1-and-2-measured),
-run on a Coder workspace with its ledgers in `benchmarks/results/`.
+run on a 16 CPU, 34 GB Coder workspace with its ledgers in `benchmarks/results/`.
 
 | Run | What it holds |
 |---|---|
