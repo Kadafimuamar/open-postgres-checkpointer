@@ -40,6 +40,7 @@ Each case is one harness plus its arguments, declared once in `CASES` in `run_al
 | `retention` | `core_set.py --benches 8` | Pruning while writing: never, after each run, `keep_last=3`, a racing prune loop |
 | `small-values` | `core_set.py --benches 9` | Tiny appends, 200 B–2 KB dicts, values either side of 256 B, wide states |
 | `listing` | `list_index.py` | Thread listing at 1,000–100,000 threads, and the write cost of its index |
+| `soak` | `soak.py` | 3 hours of 16 threads at once of a tool-calling agent (a subgraph, interrupts, `Send`) on our saver: RSS, `stats()`, `ext` reads and database bytes each minute, then `opc-calibrate` |
 
 The core-set benchmark results are recorded in
 [core-set-results.md](../docs/design/core-set-results.md).
@@ -54,6 +55,7 @@ later value of a flag wins. Every harness lists its flags with `--help`, for exa
 | `large_threads.py` | `--sizes` MB per thread, `--k` threads in the memory bound |
 | `core_set.py` | `--benches`, and per benchmark: `--big-mb`, `--big-steps`, `--change-steps`, `--long-steps`, `--long-every`, `--deep-steps`, `--fleet-threads`, `--fleet-mb`, `--mice`, `--elephant-mb`, `--burst`, `--sup-steps`, `--fanout`, `--retain-steps`, `--small-steps`, `--small-bytes`, `--cache-mb` |
 | `list_index.py` | `--ns`, `--reps`, `--ks`, `--conc-steps`, `--fanout`, `--list-threads`, `--list-per-thread`, `--list-hot` |
+| `soak.py` | `--minutes`, `--threads` threads at once, `--sample-s` |
 
 Runner flags go before the `--`: `--pg VERSION`, `--ledger`, `--tag NAME`,
 `--timeout SEC` (each case has its own default; a harness run by name gets its longest
@@ -94,7 +96,7 @@ A saver's variants run with its arm: `upstream pipeline` (upstream on one connec
 pipeline mode) with `upstream`, and `ours-core` (our saver writing full copies only) and the
 bounded-cache `ours <N>MB` arms with `ours`. `--arms` takes a comma list and defaults to all
 four. `four_arm.py`, `large_threads.py` and `core_set.py` accept it, so every case but
-`listing` does; a harness without it rejects the flag.
+`listing` and `soak` (our saver only) does; a harness without it rejects the flag.
 
 Every arm runs on a pool of `POOL_SIZE` connections (`_greenfield.py`), except
 `upstream pipeline`: upstream refuses a pool together with a pipeline

@@ -147,6 +147,13 @@ CASES: dict[str, Case] = {
         6 * _HOUR,
         "thread listing at 1,000-100,000 threads, and its index's write cost",
     ),
+    "soak": Case(
+        "soak.py",
+        ("--minutes", "180"),
+        4 * _HOUR,
+        "an agent graph (tools, a subgraph, interrupts, Send) on our saver for 3 hours,"
+        " sampled every minute; then opc-calibrate",
+    ),
 }
 
 #: ``just bench [all|<harness>]`` without ``--timeout``, for a harness no case names.
