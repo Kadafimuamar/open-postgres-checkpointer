@@ -36,6 +36,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `aget_tuple` on the root namespace (ADR-0047), so an `aput_writes` from one of their configs is
   fenced instead of unfenced. Each read mints a new claim id, so compare tuples from two reads
   without `__opc_head`.
+- `aget_delta_channel_history` (and `aprune`'s chain walk) no longer reads every stored value of
+  the thread at each checkpoint it walks past. Without fresh planner statistics Postgres ran the
+  walk's seed check as a hash of the thread's whole `checkpoint_blobs`, rebuilt at every hop, so
+  a history read grew with hops times the thread's values; it is now one key probe per hop. The
+  rows returned are unchanged (#47).
 
 ## [1.1.0] - 2026-12-12
 

@@ -709,12 +709,15 @@ def walk_sql(
     Delta history (`delta_history_sql`) reads the walk; lifecycle (``RETAIN_CHAINS_SQL``)
     keeps every checkpoint it visits.
     """
-    # True when checkpoint `c` holds a value for channel `ch`: the seed rule above
+    # True when checkpoint `c` holds a value for channel `ch`: the seed rule above. OFFSET 0
+    # keeps it a key probe per hop: without it the planner may hash the thread's every blob
+    # at each hop (LIMIT 1 does not stop that: EXISTS drops it).
     seeded: LiteralString = """(
         EXISTS (SELECT 1 FROM checkpoint_blobs b
                 WHERE b.thread_id = %(thread_id)s AND b.checkpoint_ns = c.checkpoint_ns
                   AND b.channel = ch AND b.type <> 'empty'
-                  AND b.version = c.checkpoint -> 'channel_versions' ->> ch)
+                  AND b.version = c.checkpoint -> 'channel_versions' ->> ch
+                OFFSET 0)
         OR coalesce(c.checkpoint -> 'channel_values' -> ch, 'null') <> 'null')"""
     return f"""
 WITH RECURSIVE walk(checkpoint_ns, depth, checkpoint_id, parent_checkpoint_id, active,
