@@ -228,10 +228,10 @@ JSON
 )
 upsert_ruleset "protect-main" "${PROTECT_MAIN_JSON}"
 
-# 5. Protect v* release tags: only Repository Admin (actor_id 5) and the GitHub Actions app
-# (actor_id 15368, `gh api /apps/github-actions --jq .id`) can create, update, or delete.
-# The Actions app is there for the release workflow's manual run, which creates the tag
-# after its main-and-CI checks and before PyPI.
+# 5. Protect v* release tags: only Repository Admin (actor_id 5) can update or delete.
+# Creation is not restricted: the release workflow's manual run creates the tag with its
+# own token, after its main-and-CI checks and before PyPI, and the pypi environment's
+# approval still gates every upload.
 PROTECT_TAGS_JSON=$(cat <<'JSON'
 {
   "name": "protect-release-tags",
@@ -242,11 +242,6 @@ PROTECT_TAGS_JSON=$(cat <<'JSON'
       "actor_id": 5,
       "actor_type": "RepositoryRole",
       "bypass_mode": "always"
-    },
-    {
-      "actor_id": 15368,
-      "actor_type": "Integration",
-      "bypass_mode": "always"
     }
   ],
   "conditions": {
@@ -256,7 +251,6 @@ PROTECT_TAGS_JSON=$(cat <<'JSON'
     }
   },
   "rules": [
-    { "type": "creation" },
     { "type": "update" },
     { "type": "deletion" }
   ]

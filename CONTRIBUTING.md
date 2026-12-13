@@ -147,10 +147,9 @@ The workflow then:
    ([ADR-0006](docs/adr/0006-postgres-matrix.md)).
 3. **attest** — generates GitHub SLSA build provenance attestations (`actions/attest-build-provenance`)
    for the wheel and sdist, verifiable via `gh attestation verify`.
-4. **tag** — on a manual run only: creates the `v` tag on the released commit. The
-   `protect-release-tags` ruleset lets the GitHub Actions app create it
-   (`scripts/configure-github-repo.sh`); if GitHub refuses it, nothing has been published:
-   push the tag by hand instead.
+4. **tag** — on a manual run only: creates the `v` tag on the released commit.
+   `protect-release-tags` restricts updating and deleting `v*` tags, not creating them
+   (`scripts/configure-github-repo.sh`), so the workflow's own token can.
 5. **publish-pypi** — every tag, pre-releases included: uploads to PyPI through trusted
    publishing (with automatic PEP 740 digital attestations), in the `pypi` environment.
 6. **github-release** — creates the GitHub Release for the tag with the sdist, the wheel,
