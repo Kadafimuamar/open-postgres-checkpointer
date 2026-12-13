@@ -7,7 +7,8 @@ Arms on the ``W-delta`` graph, one thread (K=1) of ``--steps`` turns through
 on, pending writes stored uncompressed: a switch local to this harness, see
 :func:`_plain_writes`). Each arm runs twice per repetition: analysed after its warm-up
 (``W-delta``) and never analysed (``W-delta-nostats``); see ``_greenfield``'s planner
-statistics. Only the turns after the warm-up are timed and profiled.
+statistics. Only the turns after the warm-up are timed and profiled; the ``history plans``
+line reads the connections' plan counters, which also count the warm-up's executions.
 
 Per turn, every saver call (``aget_tuple``, ``aget_delta_channel_history``, ``aput``,
 ``aput_writes``, ``alist``) is timed start to end. A turn's wall time is attributed by

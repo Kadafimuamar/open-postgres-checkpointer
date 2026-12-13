@@ -69,6 +69,7 @@ import _greenfield as gf
 import _server
 import _stats
 from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -408,21 +409,28 @@ def _sync_saver(uri: str, name: str) -> Iterator[_UpstreamSync | _OursSync]:
 def _sync_run(
     uri: str, name: str, turns: int, k: int
 ) -> tuple[list[float], list[float], float]:
-    """*k* threads of *turns* turns each through ``graph.invoke`` on one sync saver:
-    its puts, then ``READ_SAMPLES`` timed ``get_tuple`` of thread t0, and the turns' wall."""
+    """*k* threads of *turns* turns each through ``graph.invoke`` on one sync saver, the
+    first quarter untimed and then ``ANALYZE`` (``gf.STATISTICS_LINE``): the timed turns'
+    puts, then ``READ_SAMPLES`` timed ``get_tuple`` of thread t0, and the timed turns' wall."""
     messages = gf.build_conversation(turns)
     expected = gf.serialized(messages)
+    warm = gf.warmup_turns(turns)
     with _sync_saver(uri, name) as saver:
         graph = gf.build_graph(messages, delta=False).compile(checkpointer=saver)
 
-        def drive(t: int) -> None:
+        def drive(t: int, first: int, last: int) -> None:
             config = gf.thread_config(f"t{t}")
-            for i in range(turns):
+            for i in range(first, last):
                 graph.invoke({"messages": [messages[2 * i]]}, config)
 
+        with ThreadPoolExecutor(k) as threads:
+            list(threads.map(drive, range(k), [0] * k, [warm] * k))
+        with Connection.connect(uri, autocommit=True) as conn:
+            conn.execute("ANALYZE")
+        saver.put_ms = []
         t0 = time.perf_counter()
         with ThreadPoolExecutor(k) as threads:
-            list(threads.map(drive, range(k)))
+            list(threads.map(drive, range(k), [warm] * k, [turns] * k))
         wall = time.perf_counter() - t0
         gets: list[float] = []
         config: Any = {"configurable": {"thread_id": "t0", "checkpoint_ns": ""}}
@@ -489,9 +497,10 @@ async def sync_savers(
         for rep in range(reps):
             for name in gf.rotated(names, rep):
                 puts, _, wall = await run(name, f"sync_conc_{name}_{k}_{rep}", steps, k)
+                turns_per_s = k * (steps - gf.warmup_turns(steps)) / wall
                 gf.emit(
                     f"SYNC-CONC W-graph K={k:<3} rep={rep} {name:<14} "
-                    f"turns/s={k * steps / wall:8.1f} put p50/p95={_p(puts)} "
+                    f"turns/s={turns_per_s:8.1f} put p50/p95={_p(puts)} "
                     f"puts={len(puts)} roundtrip=ok({k} threads)"
                 )
                 sys.stdout.flush()
@@ -501,7 +510,7 @@ async def sync_savers(
                     wl,
                     k,
                     f"throughput_turns_per_s:rep{rep}",
-                    k * steps / wall,
+                    turns_per_s,
                     "turns/s",
                 )
                 _lat(name, wl, k, f"put_ms:rep{rep}", puts)

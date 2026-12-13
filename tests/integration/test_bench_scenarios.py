@@ -298,7 +298,7 @@ FROM pg_class WHERE relkind = 'r' AND relnamespace = current_schema()::regnamesp
 """
 
 
-async def test_run_cell_analyses_its_tables_before_the_timed_turns(
+async def test_run_cell_leaves_its_tables_analysed(
     postgres_uri: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Statistics are a fixed condition of a timed cell, not left to when autovacuum
@@ -340,6 +340,27 @@ async def test_a_no_statistics_cell_turns_autovacuum_off_on_every_table(
         _AUTOVACUUM_OFF_EVERYWHERE,
     )
     assert seen == [(True,)]
+
+
+async def test_the_sync_section_times_only_its_turns_after_an_analysed_warm_up(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """four_arm's sync savers follow the same statistics condition as its async cells."""
+
+    async def timed_puts(warm: int) -> tuple[int, Any]:
+        def warmup_turns(turns: int) -> int:
+            return warm
+
+        monkeypatch.setattr(gf, "warmup_turns", warmup_turns)
+        uri = await gf.new_db(postgres_uri, f"sync_warm_{warm}")
+        puts, _, _ = await asyncio.to_thread(s1._sync_run, uri, "ours sync", 4, 1)
+        stats = await fetch(uri, _STATS_ROWS)
+        await gf.drop_db(postgres_uri, gf.bench_db_name(f"sync_warm_{warm}"))
+        return len(puts), stats
+
+    all_turns, _ = await timed_puts(0)
+    half, stats = await timed_puts(2)
+    assert (half * 2, stats[0][0] > 0) == (all_turns, True)
 
 
 async def test_open_saver_closes_the_core_savers_codec_thread(fresh_db: str) -> None:
