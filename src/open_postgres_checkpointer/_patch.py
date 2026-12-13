@@ -539,8 +539,9 @@ class BaseCache:
         """Forget every base held for a thread in ``thread_ids``."""
         if not thread_ids:
             return
-        for key in [k for k in self._bases if k[0] in thread_ids]:
-            self.drop(key)
+        for scope in [s for s in self._by_scope if s[0] in thread_ids]:
+            for channel in list(self._by_scope[scope]):
+                self.drop((*scope, channel))
 
     def clear(self) -> None:
         """Forget every base."""
