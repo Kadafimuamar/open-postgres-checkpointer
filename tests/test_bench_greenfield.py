@@ -112,7 +112,9 @@ def test_a_workload_round_trips_and_times_its_writes_and_history_reads(
     saver = Timed()
     saver.instrument()
     messages = gf.build_conversation(n, shape.workers)
-    graph = gf.build_graph(messages, **shape._asdict()).compile(checkpointer=saver)
+    graph = gf.build_graph(
+        messages, delta=shape.delta, workers=shape.workers, interrupts=shape.interrupts
+    ).compile(checkpointer=saver)
 
     async def drive() -> Any:
         await gf.drive_graph(graph, messages, n, "t", shape.stride)

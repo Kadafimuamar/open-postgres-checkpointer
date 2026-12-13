@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
 gf = importlib.import_module("_greenfield")
 s1 = importlib.import_module("four_arm")
 s6 = importlib.import_module("list_index")
+tp = importlib.import_module("turn_profile")
 core_set = importlib.import_module("core_set")
 
 if TYPE_CHECKING:
@@ -135,8 +136,8 @@ async def _s1_concurrent(
         finally:
             sampling[0] = False
 
-    async def drive(*args: Any) -> None:
-        await drive_graph(*args)
+    async def drive(*args: Any, **kwargs: Any) -> None:
+        await drive_graph(*args, **kwargs)
         last_run_sampled[0] = sampling[0]
 
     def cell(arm: str, workload: str, n: int, metric: str, *_: Any) -> None:
@@ -269,6 +270,132 @@ async def test_run_cell_drops_its_database_once_measured(postgres_uri: str) -> N
         )
         == []
     )
+
+
+async def _run_cell_seen_before_measure(
+    postgres_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    workload: str,
+    query: LiteralString,
+) -> tuple[Any, list[tuple[Any, ...]]]:
+    """``run_cell`` on *workload*, and *query*'s rows on its database once its turns are
+    done, before ``measure``'s own ``VACUUM (ANALYZE)``."""
+    seen: list[tuple[Any, ...]] = []
+    measure = gf.measure
+
+    async def spy(uri: str, *args: Any) -> Any:
+        seen.extend(await fetch(uri, query))
+        return await measure(uri, *args)
+
+    monkeypatch.setattr(gf, "measure", spy)
+    r = await gf.run_cell(postgres_uri, workload, gf.ARMS["ours"], 8, 0)
+    return r, seen
+
+
+_STATS_ROWS = "SELECT count(*) FROM pg_stats WHERE schemaname = current_schema()"
+_AUTOVACUUM_OFF_EVERYWHERE = """
+SELECT bool_and(coalesce('autovacuum_enabled=off' = ANY(reloptions), false))
+FROM pg_class WHERE relkind = 'r' AND relnamespace = current_schema()::regnamespace
+"""
+
+
+async def test_run_cell_leaves_its_tables_analysed(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Statistics are a fixed condition of a timed cell, not left to when autovacuum
+    happens to arrive (#71)."""
+    _, seen = await _run_cell_seen_before_measure(
+        postgres_uri, monkeypatch, "W-delta", _STATS_ROWS
+    )
+    assert seen[0][0] > 0
+
+
+async def test_run_cell_times_only_the_turns_after_its_warm_up(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every timed history read runs on the analysed tables."""
+    r, _ = await _run_cell_seen_before_measure(
+        postgres_uri, monkeypatch, "W-delta", _STATS_ROWS
+    )
+    assert len(r.histories) == 8 - gf.warmup_turns(8)
+
+
+async def test_a_no_statistics_cell_is_never_analysed(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cold-adopter cell keeps no statistics for the whole run."""
+    _, seen = await _run_cell_seen_before_measure(
+        postgres_uri, monkeypatch, "W-delta-nostats", _STATS_ROWS
+    )
+    assert seen == [(0,)]
+
+
+async def test_a_no_statistics_cell_turns_autovacuum_off_on_every_table(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise autovacuum could analyse it part-way through, as before #71."""
+    _, seen = await _run_cell_seen_before_measure(
+        postgres_uri,
+        monkeypatch,
+        "W-delta-nostats",
+        _AUTOVACUUM_OFF_EVERYWHERE,
+    )
+    assert seen == [(True,)]
+
+
+def _warm_up(monkeypatch: pytest.MonkeyPatch, warm: int) -> None:
+    """Make every harness leave its first ``warm`` turns untimed."""
+
+    def warmup_turns(turns: int) -> int:
+        return warm
+
+    monkeypatch.setattr(gf, "warmup_turns", warmup_turns)
+
+
+async def test_the_sync_section_times_only_its_turns_after_an_analysed_warm_up(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """four_arm's sync savers follow the same statistics condition as its async cells."""
+
+    async def timed_puts(warm: int) -> tuple[int, Any]:
+        _warm_up(monkeypatch, warm)
+        uri = await gf.new_db(postgres_uri, f"sync_warm_{warm}")
+        puts, _, _ = await asyncio.to_thread(s1._sync_run, uri, "ours sync", 4, 1)
+        stats = await fetch(uri, _STATS_ROWS)
+        await gf.drop_db(postgres_uri, gf.bench_db_name(f"sync_warm_{warm}"))
+        return len(puts), stats
+
+    all_turns, _ = await timed_puts(0)
+    half, stats = await timed_puts(2)
+    assert (half * 2, stats[0][0] > 0) == (all_turns, True)
+
+
+async def test_the_concurrent_section_times_only_its_turns_after_the_warm_up(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each thread's warm-up turns are driven untimed and still round-trip."""
+    lats: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(s1, "_cell", _recorder([]))
+    monkeypatch.setattr(s1, "_lat", _recorder(lats))
+
+    async def timed_puts(warm: int) -> int:
+        _warm_up(monkeypatch, warm)
+        lats.clear()
+        await s1.concurrent(postgres_uri, {"W-graph": ("ours",)}, k=2, steps=4, reps=1)
+        return sum(len(v) for _, _, m, v in lats if m == "aput_ms:rep0")
+
+    all_turns = await timed_puts(0)
+    assert await timed_puts(2) * 2 == all_turns
+
+
+async def test_turn_profile_times_only_its_turns_after_the_warm_up(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warm-up's saver calls are not in the profile's spans."""
+    _warm_up(monkeypatch, 2)
+    run, *_ = await tp._one_run(postgres_uri, gf.ARMS["ours"], "W-delta", 4, 0)
+    first_timed = run.turns[0][0]
+    assert (len(run.turns), [s for s in run.spans if s.start < first_timed]) == (2, [])
 
 
 async def test_open_saver_closes_the_core_savers_codec_thread(fresh_db: str) -> None:
