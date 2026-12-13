@@ -12,6 +12,14 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
+# The script runs only on Linux Coder workspaces: it detaches with a new POSIX session and probes
+# its pid with os.kill(pid, 0), which on Windows terminates the process.
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="POSIX-only benchmark helper"
+)
+
 BENCH = Path(__file__).resolve().parents[1] / "benchmarks"
 SCRIPT = BENCH / "coder_run.py"
 sys.path.insert(0, str(BENCH))
