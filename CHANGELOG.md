@@ -8,6 +8,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `stats()` on `AsyncOpenPostgresCheckpointer` and `OpenPostgresCheckpointer` returns a
+  `SaverStats` of in-process counters: base-cache hits, misses and evictions, wire-skip hits,
+  patch against full-copy writes, `ThreadConflictError` refusals and foreign-key retries. It
+  shows whether the base cache and patching work without hooks or OpenTelemetry. The snapshot
+  is not atomic (#51).
 - `docs/adoption.md` notes the saver's exposure to upstream's beta delta-history API and the
   `langgraph-checkpoint` upper bound, what guards against drift, and what is still undecided.
 

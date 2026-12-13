@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from open_postgres_checkpointer._patch import DEFAULT_PATCH_CONFIG, PatchConfig
     from open_postgres_checkpointer.aio import (
         AsyncOpenPostgresCheckpointer,
+        SaverStats,
         SweepReport,
     )
     from open_postgres_checkpointer.listing import (
@@ -52,6 +53,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "PatchConfig": ("open_postgres_checkpointer._patch", "PatchConfig"),
     "PatchError": ("open_postgres_checkpointer._errors", "PatchError"),
     "PoolConfigError": ("open_postgres_checkpointer._errors", "PoolConfigError"),
+    "SaverStats": ("open_postgres_checkpointer.aio", "SaverStats"),
     "SweepReport": ("open_postgres_checkpointer.aio", "SweepReport"),
     "ThreadConflictError": (
         "open_postgres_checkpointer._errors",
@@ -72,6 +74,7 @@ __all__ = [
     "PatchConfig",
     "PatchError",
     "PoolConfigError",
+    "SaverStats",
     "SweepReport",
     "ThreadConflictError",
     "ThreadInfo",
