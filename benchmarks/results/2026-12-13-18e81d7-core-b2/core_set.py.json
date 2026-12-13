@@ -1,7 +1,7 @@
 {
-  "cells": 468,
+  "cells": 560,
   "checkpoints": {
-    "requested": 22,
+    "requested": 26,
     "timed": 0
   },
   "cmd": "uv run python benchmarks/core_set.py --benches 2",
@@ -10,14 +10,14 @@
     "sha": "18e81d79988a3209bf740d63fd3dec28cc6b745e",
     "short_sha": "18e81d7"
   },
-  "duration_s": 111.53,
+  "duration_s": 141.44,
   "exit_code": 0,
   "failure": "",
   "harness": "core_set.py",
   "host": {
     "contended": false,
-    "io_full_peak": 0.0,
-    "load_per_core_peak": 0.149,
+    "io_full_peak": 0.12,
+    "load_per_core_peak": 0.295,
     "mem_total_kb": 96437744,
     "note": "",
     "nproc": 24
@@ -44,7 +44,7 @@
   },
   "stdout_path": "core_set.py.out",
   "timed_out": false,
-  "ts": "2026-12-13T07:46:25+00:00",
+  "ts": "2026-12-13T11:22:18+00:00",
   "verdict": "PASS",
   "versions": {
     "langgraph": "1.2.24",

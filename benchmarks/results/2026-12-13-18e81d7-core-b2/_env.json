@@ -70,6 +70,7 @@
     "psycopg": "3.3.9",
     "psycopg-binary": "3.3.9",
     "psycopg-pool": "3.3.3",
+    "pycryptodome": "4.7.0",
     "pydantic": "2.14.3",
     "pydantic_core": "2.50.4",
     "pymdown-extensions": "13.1",
@@ -104,8 +105,8 @@
   ],
   "host": {
     "contended": false,
-    "io_full_peak": 0.0,
-    "load_per_core_peak": 0.142,
+    "io_full_peak": 0.06,
+    "load_per_core_peak": 0.295,
     "mem_total_kb": 96437744,
     "note": "",
     "nproc": 24
@@ -113,31 +114,31 @@
   "host_samples": {
     "end": {
       "loadavg": [
-        3.41,
-        3.57,
-        3.91
+        7.08,
+        4.62,
+        3.68
       ],
-      "mem_available_kb": 71695560,
+      "mem_available_kb": 71025704,
       "psi": {
-        "cpu": "some avg10=0.16 avg60=0.28 avg300=0.12 total=30620626999 | full avg10=0.00 avg60=0.00 avg300=0.00 total=0",
-        "io": "some avg10=0.00 avg60=0.00 avg300=0.00 total=5134203076 | full avg10=0.00 avg60=0.00 avg300=0.00 total=4238464104",
-        "memory": "some avg10=0.00 avg60=0.00 avg300=0.00 total=55374284 | full avg10=0.00 avg60=0.00 avg300=0.00 total=53950431"
+        "cpu": "some avg10=0.03 avg60=0.14 avg300=0.13 total=30718401826 | full avg10=0.00 avg60=0.00 avg300=0.00 total=0",
+        "io": "some avg10=0.00 avg60=0.01 avg300=0.00 total=5176284621 | full avg10=0.00 avg60=0.00 avg300=0.00 total=4274244943",
+        "memory": "some avg10=0.00 avg60=0.00 avg300=0.00 total=55688980 | full avg10=0.00 avg60=0.00 avg300=0.00 total=54263617"
       },
-      "ts": "2026-12-13T07:46:25+00:00"
+      "ts": "2026-12-13T11:22:18+00:00"
     },
     "start": {
       "loadavg": [
-        2.51,
-        3.54,
-        3.95
+        4.91,
+        3.22,
+        3.15
       ],
-      "mem_available_kb": 71403628,
+      "mem_available_kb": 71086716,
       "psi": {
-        "cpu": "some avg10=0.22 avg60=0.11 avg300=0.03 total=30619578604 | full avg10=0.00 avg60=0.00 avg300=0.00 total=0",
-        "io": "some avg10=0.00 avg60=0.00 avg300=0.00 total=5133697830 | full avg10=0.00 avg60=0.00 avg300=0.00 total=4238032125",
-        "memory": "some avg10=0.00 avg60=0.00 avg300=0.00 total=55372950 | full avg10=0.00 avg60=0.00 avg300=0.00 total=53949108"
+        "cpu": "some avg10=0.11 avg60=0.08 avg300=0.06 total=30717095233 | full avg10=0.00 avg60=0.00 avg300=0.00 total=0",
+        "io": "some avg10=0.06 avg60=0.04 avg300=0.00 total=5175564684 | full avg10=0.06 avg60=0.04 avg300=0.00 total=4273622245",
+        "memory": "some avg10=0.00 avg60=0.00 avg300=0.00 total=55685728 | full avg10=0.00 avg60=0.00 avg300=0.00 total=54260436"
       },
-      "ts": "2026-12-13T07:44:32+00:00"
+      "ts": "2026-12-13T11:19:50+00:00"
     }
   },
   "jobs": 1,
@@ -164,5 +165,5 @@
     },
     "settings_missing": []
   },
-  "wall_clock_s": 111.62
+  "wall_clock_s": 141.54
 }
