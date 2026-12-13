@@ -33,7 +33,7 @@ Each case is one harness plus its arguments, declared once in `CASES` in `run_al
 | `four-arm` | `four_arm.py` | A 400-turn chat thread (3 repeats), also with a `Send` fan-out and an interrupt each turn, then 1, 8 and 32 threads at once; the sync savers |
 | `core` | `core_set.py` | Core-set 1–3: 1 and 10 MB appends; six ways a value changes; a 5,000-step thread with its disk growth curve and whole-history reads |
 | `core-b1`, `core-b2` | `core_set.py --benches 1` (or `2`) | Core-set 1 or 2 alone |
-| `core-b3-<graph>-<arm>` | `core_set.py --benches 3 --long-kinds <graph> --arms <arm>` | One thread of core-set 3: `plain` with `upstream` or `ours`, `delta` or `mixed` with `upstream-delta` or `ours-delta` |
+| `core-b3-<graph>` | `core_set.py --benches 3 --long-kinds <graph>` | Core-set 3 on one graph, `plain`, `delta` or `mixed`, with both its savers |
 | `large` | `large_threads.py --warm` | 1, 3 and 10 MB agent/tool threads; 50 threads under a bounded base cache |
 | `history` | `core_set.py --benches 4` | Reads 0 to 2,000 checkpoints behind the head, at snapshots, at random and after a fork |
 | `fleet` | `core_set.py --benches 5` | 60 threads of 1–3 MB round-robin: one saver, two savers, alternating branches, a restart |
@@ -302,8 +302,9 @@ prebuilt image would save only the last 11.5 s.
 
 The release baseline is `BASELINE` in `run_all.py`: one ledger run of each of its cases, each
 on its own workspace, all at one commit, so the baseline takes about as long as its longest
-case. Benchmark 3 runs as its six threads, which are most of the baseline's time
-([core-set-results.md](../docs/design/core-set-results.md#where-benchmark-3s-time-goes--measured)).
+case. Benchmark 3, most of the baseline's time
+([core-set-results.md](../docs/design/core-set-results.md#where-benchmark-3s-time-goes--measured)),
+runs as one case per graph, each with both savers, so the two savers it compares share a host.
 
 1. **Start.** Create one workspace per case and set each up as in step 1 above. Two workspaces
    with the same `/proc/sys/kernel/random/boot_id` share a node: delete one and start its case
@@ -316,12 +317,13 @@ case. Benchmark 3 runs as its six threads, which are most of the baseline's time
 
        uv run python benchmarks/run_all.py --check-baseline benchmarks/results/*-<sha>-*
 
-   It prints each run's provenance and length, then the wall time beside the longest run. Of
-   several runs of a case it judges the latest, so a re-run on a later day supersedes the
-   first. It exits 1 when a case has no run, the runs are of more than one commit, or a run
-   ran other than its case's own command (arguments after `--` included), failed, is dirty or
-   is contended (`contended` `null` included). Re-run each run it names on a new workspace,
-   then check again.
+   It prints each run's provenance and length, then the wall time beside the longest run. A
+   directory that is not a run of a baseline case, or that ran other than its case's own
+   command (arguments after `--` included), is listed as ignored and does not count. Of several
+   runs of a case it judges the latest, so a re-run on a later day supersedes the first. It
+   exits 1 when a case has no run that counts, the runs are of more than one commit, or a run
+   failed, is dirty or is contended (`contended` `null` included). Re-run each run it names on
+   a new workspace, then check again.
 
 ### Acceptance bars
 

@@ -608,11 +608,11 @@ def test_the_run_table_names_each_part_of_a_split_harness(
 
 
 def test_baseline_runs_core_as_its_parts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``core``'s benchmarks 1 and 2 each run, and benchmark 3 as every graph on both savers,
-    each case selecting exactly one thread (an arm that does not fit its graph runs none)."""
+    """``core``'s benchmarks 1 and 2 each run, and benchmark 3 as one case per graph that runs
+    both savers' threads of that graph, so their comparison shares a host."""
     core_set = importlib.import_module("core_set")
     benches: set[str] = set()
-    threads: set[tuple[str, str]] = set()
+    threads: set[tuple[str, tuple[str, ...]]] = set()
     for name in run_all.BASELINE:
         case = run_all.CASES[name]
         if case.harness != "core_set.py":
@@ -622,11 +622,13 @@ def test_baseline_runs_core_as_its_parts(monkeypatch: pytest.MonkeyPatch) -> Non
             continue
         benches.add(args["--benches"])
         if "--long-kinds" in args:
-            monkeypatch.setattr(core_set, "_SELECTED", frozenset({args["--arms"]}))
-            (saver,) = core_set._arms(args["--long-kinds"])
-            threads.add((args["--long-kinds"], saver))
+            arms = args.get("--arms")
+            selected = arms.split(",") if arms else core_set.gf.FOUR_ARMS
+            monkeypatch.setattr(core_set, "_SELECTED", frozenset(selected))
+            kind = args["--long-kinds"]
+            threads.add((kind, tuple(core_set._arms(kind))))
     assert benches == {"1", "2", "3"}
-    assert threads == {(k, s) for k in core_set.LONG_KINDS for s in core_set.ARMS}
+    assert threads == {(k, core_set.ARMS) for k in core_set.LONG_KINDS}
 
 
 def _baseline_ledger(tmp_path: Path, **changed: object) -> list[Path]:
@@ -692,26 +694,50 @@ def test_check_baseline_names_the_case_from_the_run_not_the_dir(
     out = capsys.readouterr().out
     assert f"PROBLEM {run_all.BASELINE[0]}: no run" in out
     assert (
-        f"PROBLEM {dirs[0].name}: not one run of a baseline case ('case core')" in out
+        f"{dirs[0].name}: ignored, not one run of a baseline case ('case core')" in out
     )
 
 
-def test_check_baseline_refuses_a_run_with_arguments_added(
+def test_check_baseline_ignores_a_directory_that_is_not_a_baseline_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An A/B run at the release commit sits under the same glob; it must not fail the check."""
+    dirs = _baseline_ledger(tmp_path)
+    ab = tmp_path / "2026-12-13-abc1234-ab1"
+    ab.mkdir()
+    record = json.loads((dirs[0] / "x.py.json").read_text())
+    record["cmd"] = run_all._command("four_arm.py", ["--arms", "upstream", "--ks", "1"])
+    (ab / "four_arm.py.json").write_text(json.dumps(record))
+    (ab / "_env.json").write_text(json.dumps({"selection": "case four-arm"}))
+    assert run_all.check_baseline([*dirs, ab]) == 0
+    assert f"{ab.name}: ignored, ran `" in capsys.readouterr().out
+
+
+def test_check_baseline_ignores_a_run_with_arguments_added(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     case = run_all.CASES[run_all.BASELINE[0]]
     cmd = run_all._command(case.harness, [*case.args, "--long-steps", "500"])
-    assert run_all.check_baseline(_baseline_ledger(tmp_path, cmd=cmd)) == 1
-    assert f"ran `{cmd}`, not case {run_all.BASELINE[0]}'s" in capsys.readouterr().out
+    dirs = _baseline_ledger(tmp_path, cmd=cmd)
+    assert run_all.check_baseline(dirs) == 1
+    out = capsys.readouterr().out
+    assert (
+        f"{dirs[0].name}: ignored, ran `{cmd}`, not case {run_all.BASELINE[0]}'s own"
+        in out
+    )
+    assert f"PROBLEM {run_all.BASELINE[0]}: no run" in out
+    assert f"PROBLEM {dirs[0].name}" not in out
 
 
-def test_check_baseline_refuses_a_harness_run_by_name(
+def test_check_baseline_ignores_a_harness_run_by_name(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     dirs = _baseline_ledger(tmp_path)
     (dirs[0] / "_env.json").write_text(json.dumps({"selection": run_all.BASELINE[0]}))
     assert run_all.check_baseline(dirs) == 1
-    assert f"PROBLEM {run_all.BASELINE[0]}: no run" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"{dirs[0].name}: ignored, not one run of a baseline case" in out
+    assert f"PROBLEM {run_all.BASELINE[0]}: no run" in out
 
 
 def test_check_baseline_judges_the_latest_run_of_a_case(

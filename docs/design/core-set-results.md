@@ -189,9 +189,10 @@ from the run's `.out`, took 8,455 s, seconds:
   The run's cells share one timestamp, so the split between the loops is not recorded.
 - **Benchmark 3 is split, not shrunk.** No acceptance bar
   ([ADR-0005](../adr/0005-acceptance-bars.md)) is judged on it. But it is the only thread long
-  enough to show how history reads grow, so its sizes stay. Each of its six threads is its own
-  case (`core-b3-<graph>-<arm>`), and the release baseline runs each on its own workspace
-  (`benchmarks/README.md`, "The release baseline, fanned out").
+  enough to show how history reads grow, so its sizes stay. Each graph is its own case
+  (`core-b3-<graph>`), with both savers in one run so that their comparison shares a host, and
+  the release baseline runs each on its own workspace (`benchmarks/README.md`, "The release
+  baseline, fanned out").
 
 ## Regression check of the large-base fix on smaller profiles — measured
 

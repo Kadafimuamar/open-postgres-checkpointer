@@ -108,18 +108,14 @@ CASES: dict[str, Case] = {
         )
     },
     **{
-        f"core-b3-{kind}-{arm}": Case(
+        # One graph per case, both savers on one host: their comparison shares the host.
+        f"core-b3-{kind}": Case(
             "core_set.py",
-            ("--benches", "3", "--long-kinds", kind, "--arms", arm),
+            ("--benches", "3", "--long-kinds", kind),
             6 * _HOUR,
-            f"one thread of core benchmark 3: 5,000 steps on the {kind} graph, {arm}",
+            f"core benchmark 3 on one graph: 5,000 steps on the {kind} graph, both savers",
         )
-        for kind, arms in (
-            ("plain", ("upstream", "ours")),
-            ("delta", ("upstream-delta", "ours-delta")),
-            ("mixed", ("upstream-delta", "ours-delta")),
-        )
-        for arm in arms
+        for kind in ("plain", "delta", "mixed")
     },
     "large": Case(
         "large_threads.py",
@@ -451,9 +447,10 @@ def check_baseline(dirs: list[Path]) -> int:
     """Judge a fanned-out :data:`BASELINE`: one passing, clean, uncontended run of each case,
     all at one commit; print each run, then the wall time beside the longest run.
 
-    A run's case is the one its ``_env.json`` ``selection`` names, and its record's command
-    must be that case's, with no arguments added. Of several runs of a case, the latest is
-    judged and the others are superseded. A run record has no start time, so a run's start
+    A run counts when its ``_env.json`` ``selection`` names a baseline case and its record's
+    command is that case's, with no arguments added; any other directory (an A/B, a run with
+    arguments added) is listed as ignored. Of several runs of a case, the latest is judged and
+    the others are superseded. A run record has no start time, so a run's start
     is derived as its ``ts`` (the end) minus its ``duration_s``.
     """
     problems: list[str] = []
@@ -472,12 +469,15 @@ def check_baseline(dirs: list[Path]) -> int:
             if _is_record(p)
         ]
         if case not in BASELINE or len(records) != 1:
-            problems.append(f"{d.name}: not one run of a baseline case ({selection!r})")
+            sys.stdout.write(
+                f"{d.name}: ignored, not one run of a baseline case ({selection!r})\n"
+            )
             continue
         expected = _command(CASES[case].harness, CASES[case].args)
         if records[0]["cmd"] != expected:
-            problems.append(
-                f"{d.name}: ran `{records[0]['cmd']}`, not case {case}'s `{expected}`"
+            sys.stdout.write(
+                f"{d.name}: ignored, ran `{records[0]['cmd']}`, not case {case}'s own"
+                f" `{expected}`\n"
             )
             continue
         found.setdefault(case, []).append((d, records[0]))
