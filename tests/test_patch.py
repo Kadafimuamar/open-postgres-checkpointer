@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import random
 import re
-from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -456,35 +455,58 @@ def test_dropping_threads_drops_their_bases_in_every_namespace() -> None:
     assert cache.held == MIN_COMPRESS_BYTES
 
 
-class _CountingDict(OrderedDict[tuple[str, str, str], Base]):
-    """Counts the keys every scan of the cache visits."""
+def test_dropping_a_thread_drops_every_channel_of_its_scope_after_an_eviction() -> None:
+    cache = BaseCache(bound=3 * MIN_COMPRESS_BYTES, min_base_bytes=MIN_COMPRESS_BYTES)
+    bases = [
+        Base.from_raw("1", c * MIN_COMPRESS_BYTES, 10) for c in (b"1", b"2", b"3", b"4")
+    ]
+    cache.put(("t1", "", "m1"), bases[0])
+    cache.put(("t1", "", "m2"), bases[1])
+    cache.put(("t2", "", "m3"), bases[2])
+    cache.put(("t1", "", "m4"), bases[3])  # evicts ("t1", "", "m1")
+
+    cache.drop_threads({"t1"})
+
+    assert [cache.get(("t1", "", c)) for c in ("m1", "m2", "m4")] == [None, None, None]
+    assert cache.held == MIN_COMPRESS_BYTES
+
+
+class _CountingDict(dict[tuple[str, str], dict[str, Base]]):
+    """Counts the scopes every scan of the cache's scope index visits."""
 
     visits = 0
 
-    def __iter__(self) -> Iterator[tuple[str, str, str]]:
+    def __iter__(self) -> Iterator[tuple[str, str]]:
         for key in super().__iter__():
             self.visits += 1
             yield key
 
 
-def test_dropping_many_threads_reads_the_cache_once() -> None:
-    # a prune of many threads runs on the event loop: one pass, not one per thread
+def test_dropping_many_threads_reads_the_scope_index_once() -> None:
+    # a prune of many threads runs on the event loop: one pass over the (thread, ns)
+    # scopes, not one per thread and not one per held base
     cache = BaseCache(bound=1 << 20, min_base_bytes=MIN_COMPRESS_BYTES)
     for i in range(100):
-        cache.put((f"t{i}", "", "m"), Base.from_raw("1", b"x" * MIN_COMPRESS_BYTES, 10))
-    counting = _CountingDict(cache._bases)
-    cache._bases = counting
+        for channel in ("m", "n"):
+            cache.put(
+                (f"t{i}", "", channel),
+                Base.from_raw("1", b"x" * MIN_COMPRESS_BYTES, 10),
+            )
+    counting = _CountingDict(cache._by_scope)
+    cache._by_scope = counting
 
     cache.drop_threads({f"t{i}" for i in range(50)})
 
     assert counting.visits == 100
+    assert cache.get(("t0", "", "m")) is None
+    assert cache.get(("t50", "", "n")) is not None
 
 
 def test_dropping_empty_thread_set_does_not_scan_the_cache() -> None:
     cache = BaseCache(bound=1 << 20, min_base_bytes=MIN_COMPRESS_BYTES)
     cache.put(("t1", "", "m"), Base.from_raw("1", b"x" * MIN_COMPRESS_BYTES, 10))
-    counting = _CountingDict(cache._bases)
-    cache._bases = counting
+    counting = _CountingDict(cache._by_scope)
+    cache._by_scope = counting
 
     cache.drop_threads(set())
 

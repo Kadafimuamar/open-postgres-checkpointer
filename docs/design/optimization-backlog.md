@@ -27,6 +27,14 @@ Every number is tagged using the [design-notes label convention](README.md#label
 | 2.2 | `BASES_SQL` direct JSONB key extraction (`->> w.channel`) instead of `jsonb_each_text` + join | `_sql.py` | **`measured`**: narrow 5ch `0.829 ms` → **`0.600 ms`**; wide 50ch `0.723 ms` → **`0.637 ms`** | **−27.7% / −11.9%** |
 | 2.3 | Positional `tuple_row` (`_fetch_tuples`) for `_read_sql` in `aget_tuple` and `alist` | `aio.py`, `listing.py`, `benchmarks/_greenfield.py` | **`measured`**: `aget_tuple(1, 20ch)` `1.836 ms` → **`1.386 ms`**; `alist(100, 2,100 rows)` `54.992 ms` → **`43.288 ms`** | **−24.5% / −21.3%** |
 
+### Wave 3 — measured small optimizations (#49)
+
+Each item ran interleaved against its base on one Coder workspace, six runs each; the range is the lowest to highest per-run p50.
+
+| # | Optimization | Where | Measured before → after | Delta |
+|---|---|---|---|---|
+| 3.1 | `BaseCache.drop_threads` walks the `(thread_id, checkpoint_ns)` index instead of every held base | `_patch.py` | **`inferred`** (partial measurement from an uncommitted in-process script, one thread of 10 bases dropped, base `66c50f9` vs `102d5bb`): 10,000 bases held `310.8–323.6 µs` → **`20.7–28.0 µs`**; 60,000 held `2,603–2,756 µs` → **`115.8–141.2 µs`**; 100 held `5.2–6.0 µs` → `3.8–3.9 µs`. No ledger case deletes threads under a large cache, so this is a scratch measurement, not a ledger run | **−91% to −96%** with 10,000+ bases |
+
 ### Earlier pass (commit `fbda731`)
 
 - Eliminated duplicate multi-MB `ZstdDict.dict_content` copy on first decode of an unkept base in `Stored.raw()` (**`measured`**: −68.8% on 4 MiB base).

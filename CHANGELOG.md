@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `adelete_thread`, `aprune`, `adelete_for_runs` and `asweep_expired` forget a thread's held
+  bases through the base cache's per-namespace index instead of scanning every held base: with
+  10,000 bases held, dropping one thread takes about 21 µs instead of 315 µs on the event loop
+  (#49).
+
 ## [1.2.0] - 2026-12-13
 
 ### Added
