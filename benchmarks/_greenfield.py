@@ -34,6 +34,14 @@ the graphs):
 ``W-interrupt`` / ``W-interrupt-delta``
             Either graph, the reply node stopping at an ``interrupt`` each turn; the turn
             is a second ``ainvoke`` with ``Command(resume=...)``.
+``W-delta-nostats``
+            ``W-delta`` on tables that are never analysed: a new adopter's database.
+
+Planner statistics are a fixed condition of every timed run: it drives
+:func:`warmup_turns` untimed, then runs ``ANALYZE`` on its tables (:func:`analyze`) and
+times the rest. A workload with ``statistics=False`` turns autovacuum off on its tables before
+the first turn (:func:`autovacuum_off`) and is never analysed. Otherwise autovacuum's
+arrival part-way through a run decides the plan each pool connection caches.
 """
 
 from __future__ import annotations
@@ -897,6 +905,8 @@ class Workload(NamedTuple):
     workers: int = 0
     #: the reply node stops at an ``interrupt`` that the turn then resumes
     interrupts: bool = False
+    #: analysed after the warm-up; False: never analysed, autovacuum off (module docstring)
+    statistics: bool = True
 
     @property
     def stride(self) -> int:
@@ -912,7 +922,40 @@ WORKLOADS: dict[str, Workload] = {
     "W-send-delta": Workload(delta=True, workers=SEND_WORKERS),
     "W-interrupt": Workload(delta=False, interrupts=True),
     "W-interrupt-delta": Workload(delta=True, interrupts=True),
+    "W-delta-nostats": Workload(delta=True, statistics=False),
 }
+
+
+#: The condition as a harness's output states it.
+STATISTICS_LINE = (
+    "planner statistics: ANALYZE after each run's first quarter of turns, which are not"
+    " timed; W-delta-nostats is never analysed (autovacuum off on its tables)"
+)
+
+
+def warmup_turns(n: int) -> int:
+    """Turns of an *n*-turn run driven before its tables are analysed and timing starts."""
+    return n // 4
+
+
+async def _each_table(uri: str, statement: LiteralString) -> None:
+    """*statement*, its ``{}`` the table, on every table of *uri*'s database."""
+    async with await AsyncConnection.connect(uri, autocommit=True) as conn:
+        cur = await conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()"
+        )
+        for (table,) in await cur.fetchall():
+            await conn.execute(sql.SQL(statement).format(sql.Identifier(table)))
+
+
+async def analyze(uri: str) -> None:
+    """``ANALYZE`` every table of the cell's database, after its warm-up."""
+    await _each_table(uri, "ANALYZE {}")
+
+
+async def autovacuum_off(uri: str) -> None:
+    """No automatic ``ANALYZE`` (or ``VACUUM``) on any table of the cell's database."""
+    await _each_table(uri, "ALTER TABLE {} SET (autovacuum_enabled = off)")
 
 
 def build_graph(
@@ -953,12 +996,14 @@ async def drive_graph(
     n: int,
     thread_id: str,
     stride: int = 2,
+    *,
+    first: int = 0,
 ) -> list[float]:
-    """*n* turns of one thread, each resumed if it stopped at an interrupt; returns
-    the client process CPU of each turn, in ms."""
+    """Turns *first* to *n* of one thread, each resumed if it stopped at an interrupt;
+    returns the client process CPU of each turn, in ms."""
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
     cpu: list[float] = []
-    for t in range(n):
+    for t in range(first, n):
         c0 = time.process_time()
         out = await graph.ainvoke({"messages": [messages[stride * t]]}, config)
         if "__interrupt__" in out:
@@ -1021,11 +1066,29 @@ async def run_cell(
     rss0 = reset_peak_rss()
     shape = WORKLOADS[workload]
     async with open_saver(uri, arm) as saver:
+        if not shape.statistics:
+            await autovacuum_off(uri)
         t0 = time.perf_counter()
         messages = build_conversation(n, shape.workers)
-        graph = build_graph(messages, **shape._asdict()).compile(checkpointer=saver)
-        step_cpu = await drive_graph(graph, messages, n, THREAD_ID, shape.stride)
-        writes, histories = list(saver.write_calls), list(saver.history_calls)
+        graph = build_graph(
+            messages,
+            delta=shape.delta,
+            workers=shape.workers,
+            interrupts=shape.interrupts,
+        ).compile(checkpointer=saver)
+        warm = warmup_turns(n)
+        await drive_graph(graph, messages, warm, THREAD_ID, shape.stride)
+        if shape.statistics:
+            await analyze(uri)
+        puts0, writes0 = len(saver.puts), len(saver.write_calls)
+        histories0 = len(saver.history_calls)
+        step_cpu = await drive_graph(
+            graph, messages, n, THREAD_ID, shape.stride, first=warm
+        )
+        writes, histories = (
+            saver.write_calls[writes0:],
+            saver.history_calls[histories0:],
+        )
         expected = list(messages[: shape.stride * n])
         seed_s = time.perf_counter() - t0
         peak_rss_kb = proc_kb("VmHWM") - rss0
@@ -1051,7 +1114,7 @@ async def run_cell(
                 " FROM checkpoint_blobs GROUP BY 1"
             )
             blob_types = {str(r["t"]): int(r["c"]) for r in await cur.fetchall()}
-        put_ms = list(saver.put_ms)
+        put_ms = saver.put_ms[puts0:]
 
     m = await measure(uri, arm.name, n, PAYLOAD_SQL_UPSTREAM, COMPRESSION_SQL_UPSTREAM)
     # Dropped, not left for the next arm's timed run to flush its dirty pages.

@@ -35,7 +35,12 @@ otherwise land in the measured runs' figures. ``ours-core``'s upstream tables sh
 
 Shapes, sequential only, on each graph's arms: ``W-send`` / ``W-send-delta`` (the reply
 ``Send``s to parallel workers) and ``W-interrupt`` / ``W-interrupt-delta`` (each turn stops
-at an ``interrupt`` and is resumed); see ``_greenfield``'s workloads.
+at an ``interrupt`` and is resumed); see ``_greenfield``'s workloads. ``W-delta-nostats``
+is ``W-delta`` on tables never analysed, beside it.
+
+Planner statistics, in both sections: each run drives its first ``_greenfield.warmup_turns``
+turns untimed, runs ``ANALYZE`` (except ``W-delta-nostats``) and times the rest; every figure
+above but disk and RSS covers the timed turns only.
 
 Every arm, in both sections, also times ``aput_writes`` and ``aget_delta_channel_history``
 (only a ``DeltaChannel`` graph reads the latter) while the graph ran: wall time, and per
@@ -90,6 +95,7 @@ SHAPE_ARMS: dict[str, tuple[str, ...]] = {
     "W-send-delta": GRAPH_ARMS["W-delta"],
     "W-interrupt": GRAPH_ARMS["W-graph"],
     "W-interrupt-delta": GRAPH_ARMS["W-delta"],
+    "W-delta-nostats": GRAPH_ARMS["W-delta"],
 }
 SYNC_ARMS = ("upstream sync", "ours sync")
 #: Threads at once on one sync saver: one, and one per pool connection.
@@ -225,6 +231,7 @@ async def concurrent(
 ) -> None:
     messages = gf.build_conversation(steps)
     expected = gf.serialized(messages[: 2 * steps])
+    warm = gf.warmup_turns(steps)
     p50s: dict[tuple[str, str], list[float]] = {}
     # the last run of each arm is the loop-lag run
     for rep in range(reps + 1):
@@ -239,12 +246,21 @@ async def concurrent(
                     graph = gf.build_graph(
                         messages, delta=workload == "W-delta"
                     ).compile(checkpointer=saver)
+                    await asyncio.gather(
+                        *(
+                            gf.drive_graph(graph, messages, warm, f"t{t}")
+                            for t in range(k)
+                        )
+                    )
+                    await gf.analyze(uri)
+                    puts0, writes0 = len(saver.puts), len(saver.write_calls)
+                    histories0 = len(saver.history_calls)
                     lag: list[float] = []
                     sampler = asyncio.create_task(_loop_lag(lag)) if lag_run else None
                     c0, t0 = time.process_time(), time.perf_counter()
                     await asyncio.gather(
                         *(
-                            gf.drive_graph(graph, messages, steps, f"t{t}")
+                            gf.drive_graph(graph, messages, steps, f"t{t}", first=warm)
                             for t in range(k)
                         )
                     )
@@ -252,8 +268,8 @@ async def concurrent(
                     if sampler is not None:
                         sampler.cancel()
                     writes, histories = (
-                        list(saver.write_calls),
-                        list(saver.history_calls),
+                        saver.write_calls[writes0:],
+                        saver.history_calls[histories0:],
                     )
                     cpu_ms = (time.process_time() - c0) * 1e3
                     peak_kb = gf.proc_kb("VmHWM") - rss0
@@ -264,10 +280,11 @@ async def concurrent(
                         if gf.serialized(snap.values["messages"]) != expected:
                             msg = f"concurrent {workload}/{name}/K={k}: thread t{t} did not round-trip"
                             raise AssertionError(msg)
-                    puts = saver.put_ms
-                    locks = [c.lock_ms for c in saver.puts]
+                    timed_puts = saver.puts[puts0:]
+                    puts = [c.wall_ms for c in timed_puts]
+                    locks = [c.lock_ms for c in timed_puts]
                 await gf.drop_db(base_uri, gf.bench_db_name(db))
-                turns = k * steps
+                turns = k * (steps - warm)
                 wl = f"{workload}-concurrent"
                 if lag_run:
                     gf.emit(
@@ -294,7 +311,7 @@ async def concurrent(
                 if not arm.core:  # ours has no saver-wide lock
                     _lat(name, wl, k, f"aput_lock_wait_ms{rs}", locks)
                 if arm.core:
-                    parts = _split(saver.puts)
+                    parts = _split(timed_puts)
                     gf.emit(
                         f"     split {workload} K={k} rep={rep} {name}: "
                         + " ".join(f"{p} p50/p95={_p(xs)}" for p, xs in parts.items())
@@ -499,6 +516,7 @@ async def run(args: Any) -> None:
     base_uri = _server.database_uri()
     gf.emit(f"server: {await gf.server_line(base_uri)}")
     gf.emit(f"pool size: {gf.POOL_SIZE} connections on every pooled arm")
+    gf.emit(gf.STATISTICS_LINE)
     t0 = time.perf_counter()
     empty: dict[str, int] = {}
     graph_arms, shape_arms = (

@@ -44,6 +44,8 @@ TRACKED_SETTINGS = (
     "full_page_writes",
     "jit",
     "random_page_cost",
+    # whether statistics reach a timed run's tables beyond the harness's own ANALYZE
+    "autovacuum",
     # what a write costs, and how often a checkpoint lands in a timed window
     "fsync",
     "synchronous_commit",

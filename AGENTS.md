@@ -66,7 +66,8 @@ graph; ours on the plain graph; ours on the `DeltaChannel` graph — and **both 
 (bytes per table after `VACUUM` including our side tables and indexes, `put`/`get_tuple` p50 and
 p95, client CPU, peak RSS). **Fairness:** the same pool size on every arm; upstream with and without
 pipeline mode; Postgres compression at its default; sequential and concurrent workloads reported
-separately. **Provenance:** a clean commit, an uncontended host, results in the ledger
+separately; planner statistics fixed (tables analysed after an untimed warm-up, plus a
+never-analysed `W-delta-nostats` workload). **Provenance:** a clean commit, an uncontended host, results in the ledger
 (`benchmarks/results/`); a dirty or contended run is not quoted. See `benchmarks/README.md`.
 
 **Where to run it.** The dev host is shared with other sessions and their dev containers, and is

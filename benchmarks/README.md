@@ -41,7 +41,7 @@ Each case is one harness plus its arguments, declared once in `CASES` in `run_al
 | `small-values` | `core_set.py --benches 9` | Tiny appends, 200 B–2 KB dicts, values either side of 256 B, wide states |
 | `listing` | `list_index.py` | Thread listing at 1,000–100,000 threads, and the write cost of its index |
 | `soak` | `soak.py` | 3 hours of 16 threads at once of a tool-calling agent (a subgraph, interrupts, `Send`) on our saver: RSS, `stats()`, `ext` reads and database bytes each minute, then `opc-calibrate` |
-| `turn-profile` | `turn_profile.py` | One `DeltaChannel` chat thread (K=1) per arm: each turn's wall time split over the saver calls in flight, the history statements' plan counts and `EXPLAIN` times; disk of a 400-turn thread with pending writes compressed and plain |
+| `turn-profile` | `turn_profile.py` | One `DeltaChannel` chat thread (K=1) per arm, analysed and never analysed: each turn's wall time split over the saver calls in flight, the history statements' plan counts and `EXPLAIN` times; disk of a 400-turn thread with pending writes compressed and plain |
 
 The core-set benchmark results are recorded in
 [core-set-results.md](../docs/design/core-set-results.md).
@@ -108,7 +108,9 @@ Every arm runs on a pool of `POOL_SIZE` connections (`_greenfield.py`), except
 `four_arm.py` runs each graph in three shapes, sequentially: the chat turn (`W-graph`,
 `W-delta`), the reply then `Send`ing to parallel workers (`W-send`, `W-send-delta`), and the
 reply node stopping at an `interrupt` that the turn resumes (`W-interrupt`,
-`W-interrupt-delta`). Its concurrent runs use the chat turn only. Besides `aput` and
+`W-interrupt-delta`), and `W-delta` once more on tables never analysed (`W-delta-nostats`,
+the [fairness](#the-benchmark-rule) rule's statistics condition). Its concurrent runs use the
+chat turn only. Besides `aput` and
 `aget_tuple`, every arm times `aput_writes` and, on a `DeltaChannel` graph,
 `aget_delta_channel_history`: wall time, then upstream's lock wait or our saver's split
 (`<op>_ms`, `<op>_lock_wait_ms`, `<op>_<part>_ms`).
@@ -203,7 +205,14 @@ A speed or disk claim about this saver records:
   indexes; `put` and `get_tuple` p50 and p95; client CPU; peak RSS;
 - **fairness:** the same pool size on every arm, upstream with and without pipeline mode,
   Postgres compression at its default, sequential and concurrent workloads reported apart, so
-  the effect of upstream's lock is not credited to our SQL;
+  the effect of upstream's lock is not credited to our SQL; planner statistics a fixed
+  condition of each timed run (`four_arm.py`, `turn_profile.py`, and `list_index.py`'s
+  sequential runs; not yet the other harnesses): the run's first quarter of turns is not
+  timed, then its tables are analysed (`ANALYZE`), so a plan never depends on when autovacuum
+  arrives. The
+  never-analysed case is its own workload, `W-delta-nostats` (autovacuum off on its tables).
+  The `.out` header states the condition and the run record's `server.settings` the
+  server's `autovacuum`;
 - **provenance:** a clean commit, an uncontended host, results in the ledger. A dirty or
   contended run is not quoted.
 

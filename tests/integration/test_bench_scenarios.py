@@ -135,8 +135,8 @@ async def _s1_concurrent(
         finally:
             sampling[0] = False
 
-    async def drive(*args: Any) -> None:
-        await drive_graph(*args)
+    async def drive(*args: Any, **kwargs: Any) -> None:
+        await drive_graph(*args, **kwargs)
         last_run_sampled[0] = sampling[0]
 
     def cell(arm: str, workload: str, n: int, metric: str, *_: Any) -> None:
@@ -269,6 +269,77 @@ async def test_run_cell_drops_its_database_once_measured(postgres_uri: str) -> N
         )
         == []
     )
+
+
+async def _run_cell_seen_before_measure(
+    postgres_uri: str,
+    monkeypatch: pytest.MonkeyPatch,
+    workload: str,
+    query: LiteralString,
+) -> tuple[Any, list[tuple[Any, ...]]]:
+    """``run_cell`` on *workload*, and *query*'s rows on its database once its turns are
+    done, before ``measure``'s own ``VACUUM (ANALYZE)``."""
+    seen: list[tuple[Any, ...]] = []
+    measure = gf.measure
+
+    async def spy(uri: str, *args: Any) -> Any:
+        seen.extend(await fetch(uri, query))
+        return await measure(uri, *args)
+
+    monkeypatch.setattr(gf, "measure", spy)
+    r = await gf.run_cell(postgres_uri, workload, gf.ARMS["ours"], 8, 0)
+    return r, seen
+
+
+_STATS_ROWS = "SELECT count(*) FROM pg_stats WHERE schemaname = current_schema()"
+_AUTOVACUUM_OFF_EVERYWHERE = """
+SELECT bool_and(coalesce('autovacuum_enabled=off' = ANY(reloptions), false))
+FROM pg_class WHERE relkind = 'r' AND relnamespace = current_schema()::regnamespace
+"""
+
+
+async def test_run_cell_analyses_its_tables_before_the_timed_turns(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Statistics are a fixed condition of a timed cell, not left to when autovacuum
+    happens to arrive (#71)."""
+    _, seen = await _run_cell_seen_before_measure(
+        postgres_uri, monkeypatch, "W-delta", _STATS_ROWS
+    )
+    assert seen[0][0] > 0
+
+
+async def test_run_cell_times_only_the_turns_after_its_warm_up(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every timed history read runs on the analysed tables."""
+    r, _ = await _run_cell_seen_before_measure(
+        postgres_uri, monkeypatch, "W-delta", _STATS_ROWS
+    )
+    assert len(r.histories) == 8 - gf.warmup_turns(8)
+
+
+async def test_a_no_statistics_cell_is_never_analysed(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cold-adopter cell keeps no statistics for the whole run."""
+    _, seen = await _run_cell_seen_before_measure(
+        postgres_uri, monkeypatch, "W-delta-nostats", _STATS_ROWS
+    )
+    assert seen == [(0,)]
+
+
+async def test_a_no_statistics_cell_turns_autovacuum_off_on_every_table(
+    postgres_uri: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise autovacuum could analyse it part-way through, as before #71."""
+    _, seen = await _run_cell_seen_before_measure(
+        postgres_uri,
+        monkeypatch,
+        "W-delta-nostats",
+        _AUTOVACUUM_OFF_EVERYWHERE,
+    )
+    assert seen == [(True,)]
 
 
 async def test_open_saver_closes_the_core_savers_codec_thread(fresh_db: str) -> None:

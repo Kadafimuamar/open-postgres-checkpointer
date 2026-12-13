@@ -5,7 +5,9 @@ Arms on the ``W-delta`` graph, one thread (K=1) of ``--steps`` turns through
 ``graph.ainvoke``, ``--reps`` times with the arms interleaved and rotated as in
 ``four_arm.py``: ``upstream``, ``ours``, ``ours-core``, and ``ours plain-writes`` (patches
 on, pending writes stored uncompressed: a switch local to this harness, see
-:func:`_plain_writes`).
+:func:`_plain_writes`). Each arm runs twice per repetition: analysed after its warm-up
+(``W-delta``) and never analysed (``W-delta-nostats``); see ``_greenfield``'s planner
+statistics. Only the turns after the warm-up are timed and profiled.
 
 Per turn, every saver call (``aget_tuple``, ``aget_delta_channel_history``, ``aput``,
 ``aput_writes``, ``alist``) is timed start to end. A turn's wall time is attributed by
@@ -272,24 +274,34 @@ async def _explain(uri: str, *, core: bool) -> dict[str, list[float]]:
 
 
 async def _one_run(
-    base_uri: str, arm: gf.Arm, steps: int, rep: int
+    base_uri: str, arm: gf.Arm, workload: str, steps: int, rep: int
 ) -> tuple[Run, list[gf.Call], str, dict[str, list[float]]]:
-    db = f"tp_{arm.name}_{rep}"
+    db = f"tp_{workload}_{arm.name}_{rep}"
     uri = await gf.new_db(base_uri, db)
     run = Run()
     messages = gf.build_conversation(steps)
+    statistics = gf.WORKLOADS[workload].statistics
     with _plain_writes(arm):
         async with gf.open_saver(uri, arm) as saver:
+            if not statistics:
+                await gf.autovacuum_off(uri)
             _instrument(saver, run, core=arm.core)
             graph = gf.build_graph(messages, delta=True).compile(checkpointer=saver)
             config: Any = {"configurable": {"thread_id": "t0"}}
-            for t in range(steps):
+            warm = gf.warmup_turns(steps)
+            for t in range(warm):
+                await graph.ainvoke({"messages": [messages[2 * t]]}, config)
+            if statistics:
+                await gf.analyze(uri)
+            run.spans.clear()
+            histories0 = len(saver.history_calls)
+            for t in range(warm, steps):
                 c0, t0 = time.process_time(), time.perf_counter()
                 await graph.ainvoke({"messages": [messages[2 * t]]}, config)
                 run.turns.append(
                     (t0, time.perf_counter(), (time.process_time() - c0) * 1e3)
                 )
-            histories = list(saver.history_calls)
+            histories = saver.history_calls[histories0:]
             plans = await _plan_counts(saver, core=arm.core)
     explain = await _explain(uri, core=arm.core)
     await gf.drop_db(base_uri, gf.bench_db_name(db))
@@ -302,13 +314,14 @@ def _mean(xs: Sequence[float]) -> float:
 
 def _report(
     name: str,
+    workload: str,
     rep: int,
     run: Run,
     histories: list[gf.Call],
     plans: str,
     explain: dict[str, list[float]],
 ) -> None:
-    rs, label = f":rep{rep}", f"{name} rep={rep}"
+    rs, label = f":rep{rep}", f"{workload} {name} rep={rep}"
     walls = [(t1 - t0) * 1e3 for t0, t1, _ in run.turns]
     cpu = [c for _, _, c in run.turns]
     turns = len(run.turns)
@@ -319,14 +332,14 @@ def _report(
     )
     _cell(
         name,
-        WORKLOAD,
+        workload,
         turns,
         f"throughput_turns_per_s{rs}",
         turns / (sum(walls) / 1e3),
         "turns/s",
     )
-    _lat(name, WORKLOAD, turns, f"turn_wall_ms{rs}", walls)
-    _lat(name, WORKLOAD, turns, f"client_cpu_ms_per_turn{rs}", cpu)
+    _lat(name, workload, turns, f"turn_wall_ms{rs}", walls)
+    _lat(name, workload, turns, f"client_cpu_ms_per_turn{rs}", cpu)
     attributed = _attribute(run)
     for op in (*OPS, NONE):
         per_turn = [a[op] for a in attributed]
@@ -340,19 +353,19 @@ def _report(
             )
             _cell(
                 name,
-                WORKLOAD,
+                workload,
                 turns,
                 f"{op}_calls_per_turn{rs}",
                 len(calls) / turns,
                 "count",
             )
             if call_ms:
-                _lat(name, WORKLOAD, turns, f"{op}_ms{rs}", call_ms)
+                _lat(name, workload, turns, f"{op}_ms{rs}", call_ms)
         gf.emit(line)
         metric = "idle" if op == NONE else op
         _cell(
             name,
-            WORKLOAD,
+            workload,
             turns,
             f"{metric}_attributed_ms_per_turn{rs}",
             _mean(per_turn),
@@ -368,15 +381,15 @@ def _report(
     if histories and any(c.codec_run_ms for c in histories):
         codec = [c.codec_run_ms for c in histories]
         line += f" codec_run mean={_mean(codec):.2f} p50/p95={_p(codec)}"
-        _lat(name, WORKLOAD, turns, f"history_codec_run_ms{rs}", codec)
+        _lat(name, workload, turns, f"history_codec_run_ms{rs}", codec)
     gf.emit(line)
-    _lat(name, WORKLOAD, turns, f"history_statement_ms{rs}", stmt)
+    _lat(name, workload, turns, f"history_statement_ms{rs}", stmt)
     gf.emit(f"     history plans: {plans}")
     for what, xs in explain.items():
         gf.emit(
             f"     EXPLAIN {what} ms mean={_mean(xs):.2f} min/max={min(xs):.2f}/{max(xs):.2f}"
         )
-        _lat(name, WORKLOAD, turns, f"explain_{what.replace(' ', '_')}_ms{rs}", xs)
+        _lat(name, workload, turns, f"explain_{what.replace(' ', '_')}_ms{rs}", xs)
 
 
 async def _disk(base_uri: str, n: int) -> None:
@@ -400,14 +413,21 @@ async def run(args: Any) -> None:
     base_uri = _server.database_uri()
     gf.emit(f"server: {await gf.server_line(base_uri)}")
     gf.emit(f"pool size: {gf.POOL_SIZE} connections on every arm")
+    gf.emit(gf.STATISTICS_LINE)
     t0 = time.perf_counter()
     gf.emit(
         f"\n## One W-delta thread (K=1), {args.steps} turns, {args.reps} repetitions"
     )
     for rep in range(args.reps):
-        for arm in gf.rotated(ARMS, rep):
-            _report(arm.name, rep, *await _one_run(base_uri, arm, args.steps, rep))
-            sys.stdout.flush()
+        for workload in (WORKLOAD, "W-delta-nostats"):
+            for arm in gf.rotated(ARMS, rep):
+                _report(
+                    arm.name,
+                    workload,
+                    rep,
+                    *await _one_run(base_uri, arm, workload, args.steps, rep),
+                )
+                sys.stdout.flush()
     if args.disk_n:
         await _disk(base_uri, args.disk_n)
     gf.emit(f"\nwall: {time.perf_counter() - t0:.0f}s")
