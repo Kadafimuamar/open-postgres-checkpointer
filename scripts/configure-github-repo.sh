@@ -228,7 +228,10 @@ JSON
 )
 upsert_ruleset "protect-main" "${PROTECT_MAIN_JSON}"
 
-# 5. Protect v* release tags: only Repository Admin (actor_id 5) can create, update, or delete.
+# 5. Protect v* release tags: only Repository Admin (actor_id 5) and the GitHub Actions app
+# (actor_id 15368, `gh api /apps/github-actions --jq .id`) can create, update, or delete.
+# The Actions app is there for the release workflow's manual run, which creates the tag
+# after its main-and-CI checks and before PyPI.
 PROTECT_TAGS_JSON=$(cat <<'JSON'
 {
   "name": "protect-release-tags",
@@ -238,6 +241,11 @@ PROTECT_TAGS_JSON=$(cat <<'JSON'
     {
       "actor_id": 5,
       "actor_type": "RepositoryRole",
+      "bypass_mode": "always"
+    },
+    {
+      "actor_id": 15368,
+      "actor_type": "Integration",
       "bypass_mode": "always"
     }
   ],
@@ -257,7 +265,8 @@ JSON
 )
 upsert_ruleset "protect-release-tags" "${PROTECT_TAGS_JSON}"
 
-# 6. Protected environment for PyPI: v* tags only + maintainer approval gate.
+# 6. Protected environment for PyPI: v* tags (a pushed tag) and main (the release workflow's
+# manual run) only + maintainer approval gate.
 ENV_JSON=$(cat <<JSON
 {
   "reviewers": [
@@ -273,19 +282,23 @@ JSON
 
 for ENV_NAME in pypi; do
   if [[ "${DRY_RUN}" == "true" ]]; then
-    echo "[dry-run] PUT repos/${REPO}/environments/${ENV_NAME} (reviewer=${MAINTAINER}, v* tags only)"
+    echo "[dry-run] PUT repos/${REPO}/environments/${ENV_NAME} (reviewer=${MAINTAINER}, v* tags + main only)"
     continue
   fi
 
   echo "Configuring environment '${ENV_NAME}'..."
   gh api -X PUT "repos/${REPO}/environments/${ENV_NAME}" --input - <<<"${ENV_JSON}" >/dev/null
 
-  existing_policy=$(gh api "repos/${REPO}/environments/${ENV_NAME}/deployment-branch-policies" \
-    --jq '.branch_policies[] | select(.name == "v*" and .type == "tag") | .id' | head -n 1 || true)
-  if [[ -z "${existing_policy}" ]]; then
-    gh api -X POST "repos/${REPO}/environments/${ENV_NAME}/deployment-branch-policies" \
-      -f name="v*" -f type="tag" >/dev/null
-  fi
+  for policy in "v*:tag" "main:branch"; do
+    name="${policy%%:*}"
+    type="${policy#*:}"
+    existing_policy=$(gh api "repos/${REPO}/environments/${ENV_NAME}/deployment-branch-policies" \
+      --jq ".branch_policies[] | select(.name == \"${name}\" and .type == \"${type}\") | .id" | head -n 1 || true)
+    if [[ -z "${existing_policy}" ]]; then
+      gh api -X POST "repos/${REPO}/environments/${ENV_NAME}/deployment-branch-policies" \
+        -f name="${name}" -f type="${type}" >/dev/null
+    fi
+  done
 done
 
 echo ""

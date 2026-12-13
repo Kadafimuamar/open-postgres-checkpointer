@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Make the version-bump edits for a release and print the new version.
+#
+# Usage: scripts/prepare-release.sh [VERSION]
+#
+# VERSION is PEP 440 as CONTRIBUTING.md documents it: 1.2.3, or 1.2.3a1 / 1.2.3b1 /
+# 1.2.3rc1. Without it, the patch number of the current final version goes up by one.
+# It sets __version__ and heads the [Unreleased] entries of CHANGELOG.md with
+# "## [VERSION] - <today, UTC>", which leaves [Unreleased] empty.
+# The prepare-release workflow runs it; run it locally to see the same edits.
+# Exits 2, changing nothing, when the version or CHANGELOG.md is not fit for a release.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+version_file=src/open_postgres_checkpointer/__version__.py
+changelog=CHANGELOG.md
+
+refuse() {
+  echo "prepare-release: $*" >&2
+  exit 2
+}
+
+current=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$version_file")
+[[ -n "$current" ]] || refuse "no __version__ line in $version_file"
+
+version=${1:-}
+if [[ -z "$version" ]]; then
+  [[ "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] ||
+    refuse "current version $current is a pre-release; give the version to release"
+  version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+fi
+
+# The same forms release.yml accepts.
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]] ||
+  refuse "$version is not N.N.N or N.N.N followed by aN, bN or rcN"
+[[ "$version" != "$current" ]] || refuse "$version is already the current version"
+! grep -qF "## [$version]" "$changelog" || refuse "$changelog already has a ## [$version] section"
+grep -qx '## \[Unreleased\]' "$changelog" || refuse "$changelog has no ## [Unreleased] line"
+# release.yml refuses a release whose notes are empty.
+awk 'index($0, "## [Unreleased]") == 1 { found = 1; next }
+     found && /^## \[/ { exit }
+     found { print }' "$changelog" | grep -q '[^[:space:]]' ||
+  refuse "nothing under ## [Unreleased] in $changelog to release"
+
+sed -i "s/^__version__ = \".*\"$/__version__ = \"$version\"/" "$version_file"
+grep -qx "__version__ = \"$version\"" "$version_file" || refuse "could not set __version__ in $version_file"
+
+today=$(date -u +%F)
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+awk -v head="## [$version] - $today" '{ print } $0 == "## [Unreleased]" { print ""; print head }' \
+  "$changelog" > "$tmp"
+cat "$tmp" > "$changelog"
+
+echo "$version"

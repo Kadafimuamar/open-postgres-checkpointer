@@ -1,0 +1,62 @@
+name: prepare release
+
+# Button 1 of 2 (CONTRIBUTING.md, "Release process"): pushes a release/vX.Y.Z branch with
+# the version bump made by scripts/prepare-release.sh. A maintainer opens and merges its
+# pull request; a push made with this workflow's token starts no CI, and main takes only
+# reviewed, green pull requests.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (1.2.3, 1.2.3rc1). Empty: the next patch version."
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+env:
+  # Force Node 24 for JS actions so older self-hosted runners stay compatible.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  prepare:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: write  # push the release branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Make the version bump
+        id: bump
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          version=$(scripts/prepare-release.sh "${VERSION}")
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Push release/v${{ steps.bump.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" > /dev/null 2>&1; then
+            echo "::error::tag v${VERSION} already exists"
+            exit 1
+          fi
+          branch="release/v${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "${branch}"
+          git commit -am "Release v${VERSION}"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${branch}"
+          {
+            echo "Pushed \`${branch}\`."
+            echo "[Open the pull request](https://github.com/${GITHUB_REPOSITORY}/compare/main...${branch}?expand=1);"
+            echo "after it merges and CI on main is green, run the **release** workflow on main."
+          } >> "$GITHUB_STEP_SUMMARY"
