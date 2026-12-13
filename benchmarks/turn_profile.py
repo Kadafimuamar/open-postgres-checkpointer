@@ -289,19 +289,16 @@ async def _one_run(
             graph = gf.build_graph(messages, delta=True).compile(checkpointer=saver)
             config: Any = {"configurable": {"thread_id": "t0"}}
             warm = gf.warmup_turns(steps)
-            for t in range(warm):
-                await graph.ainvoke({"messages": [messages[2 * t]]}, config)
-            if statistics:
-                await gf.analyze(uri)
+            await gf.drive_graph(graph, messages, warm, "t0")
+            await gf.start_timing(uri, saver, analysed=statistics)
             run.spans.clear()
-            histories0 = len(saver.history_calls)
             for t in range(warm, steps):
                 c0, t0 = time.process_time(), time.perf_counter()
                 await graph.ainvoke({"messages": [messages[2 * t]]}, config)
                 run.turns.append(
                     (t0, time.perf_counter(), (time.process_time() - c0) * 1e3)
                 )
-            histories = saver.history_calls[histories0:]
+            histories = list(saver.history_calls)
             plans = await _plan_counts(saver, core=arm.core)
     explain = await _explain(uri, core=arm.core)
     await gf.drop_db(base_uri, gf.bench_db_name(db))

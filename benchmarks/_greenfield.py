@@ -938,24 +938,27 @@ def warmup_turns(n: int) -> int:
     return n // 4
 
 
-async def _each_table(uri: str, statement: LiteralString) -> None:
-    """*statement*, its ``{}`` the table, on every table of *uri*'s database."""
+async def start_timing(uri: str, saver: Any, *, analysed: bool) -> None:
+    """After the untimed warm-up: ``ANALYZE`` the cell's database unless it is never analysed,
+    then forget the warm-up's recorded calls."""
+    if analysed:
+        async with await AsyncConnection.connect(uri, autocommit=True) as conn:
+            await conn.execute("ANALYZE")
+    saver.instrument()
+
+
+async def autovacuum_off(uri: str) -> None:
+    """No automatic ``ANALYZE`` (or ``VACUUM``) on any table of the cell's database."""
     async with await AsyncConnection.connect(uri, autocommit=True) as conn:
         cur = await conn.execute(
             "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()"
         )
         for (table,) in await cur.fetchall():
-            await conn.execute(sql.SQL(statement).format(sql.Identifier(table)))
-
-
-async def analyze(uri: str) -> None:
-    """``ANALYZE`` every table of the cell's database, after its warm-up."""
-    await _each_table(uri, "ANALYZE {}")
-
-
-async def autovacuum_off(uri: str) -> None:
-    """No automatic ``ANALYZE`` (or ``VACUUM``) on any table of the cell's database."""
-    await _each_table(uri, "ALTER TABLE {} SET (autovacuum_enabled = off)")
+            await conn.execute(
+                sql.SQL("ALTER TABLE {} SET (autovacuum_enabled = off)").format(
+                    sql.Identifier(table)
+                )
+            )
 
 
 def build_graph(
@@ -1078,17 +1081,11 @@ async def run_cell(
         ).compile(checkpointer=saver)
         warm = warmup_turns(n)
         await drive_graph(graph, messages, warm, THREAD_ID, shape.stride)
-        if shape.statistics:
-            await analyze(uri)
-        puts0, writes0 = len(saver.puts), len(saver.write_calls)
-        histories0 = len(saver.history_calls)
+        await start_timing(uri, saver, analysed=shape.statistics)
         step_cpu = await drive_graph(
             graph, messages, n, THREAD_ID, shape.stride, first=warm
         )
-        writes, histories = (
-            saver.write_calls[writes0:],
-            saver.history_calls[histories0:],
-        )
+        writes, histories = list(saver.write_calls), list(saver.history_calls)
         expected = list(messages[: shape.stride * n])
         seed_s = time.perf_counter() - t0
         peak_rss_kb = proc_kb("VmHWM") - rss0
@@ -1114,7 +1111,7 @@ async def run_cell(
                 " FROM checkpoint_blobs GROUP BY 1"
             )
             blob_types = {str(r["t"]): int(r["c"]) for r in await cur.fetchall()}
-        put_ms = saver.put_ms[puts0:]
+        put_ms = saver.put_ms
 
     m = await measure(uri, arm.name, n, PAYLOAD_SQL_UPSTREAM, COMPRESSION_SQL_UPSTREAM)
     # Dropped, not left for the next arm's timed run to flush its dirty pages.

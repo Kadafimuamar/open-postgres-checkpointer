@@ -252,9 +252,7 @@ async def concurrent(
                             for t in range(k)
                         )
                     )
-                    await gf.analyze(uri)
-                    puts0, writes0 = len(saver.puts), len(saver.write_calls)
-                    histories0 = len(saver.history_calls)
+                    await gf.start_timing(uri, saver, analysed=True)
                     lag: list[float] = []
                     sampler = asyncio.create_task(_loop_lag(lag)) if lag_run else None
                     c0, t0 = time.process_time(), time.perf_counter()
@@ -268,8 +266,8 @@ async def concurrent(
                     if sampler is not None:
                         sampler.cancel()
                     writes, histories = (
-                        saver.write_calls[writes0:],
-                        saver.history_calls[histories0:],
+                        list(saver.write_calls),
+                        list(saver.history_calls),
                     )
                     cpu_ms = (time.process_time() - c0) * 1e3
                     peak_kb = gf.proc_kb("VmHWM") - rss0
@@ -280,8 +278,8 @@ async def concurrent(
                         if gf.serialized(snap.values["messages"]) != expected:
                             msg = f"concurrent {workload}/{name}/K={k}: thread t{t} did not round-trip"
                             raise AssertionError(msg)
-                    timed_puts = saver.puts[puts0:]
-                    puts = [c.wall_ms for c in timed_puts]
+                    timed_puts = list(saver.puts)
+                    puts = saver.put_ms
                     locks = [c.lock_ms for c in timed_puts]
                 await gf.drop_db(base_uri, gf.bench_db_name(db))
                 turns = k * (steps - warm)
