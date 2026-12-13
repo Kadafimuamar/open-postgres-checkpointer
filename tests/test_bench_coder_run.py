@@ -1,10 +1,10 @@
-"""Unit tests for ``benchmarks/coder_run.py``: the script runs as a real subprocess, with ``HOME``
-in a temporary directory and a fake ``benchmarks/run_all.py`` in a temporary git repository.
+"""Unit tests for ``benchmarks/_coder_run.py``: the script runs as a real subprocess from outside
+the repository it runs in (as on a workspace), with ``HOME`` in a temporary directory and a fake
+``benchmarks/run_all.py`` in a temporary git repository.
 """
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import subprocess
@@ -14,16 +14,13 @@ from pathlib import Path
 
 import pytest
 
-# The script runs only on Linux Coder workspaces: it detaches with a new POSIX session and probes
-# its pid with os.kill(pid, 0), which on Windows terminates the process.
+# The script runs only on Linux Coder workspaces: it detaches with a new POSIX session and reads
+# its run's state from /proc; on Windows Path.home() also ignores HOME.
 pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="POSIX-only benchmark helper"
+    sys.platform != "linux", reason="Linux-only benchmark helper"
 )
 
-BENCH = Path(__file__).resolve().parents[1] / "benchmarks"
-SCRIPT = BENCH / "coder_run.py"
-sys.path.insert(0, str(BENCH))
-coder_run = importlib.import_module("coder_run")
+SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks" / "_coder_run.py"
 
 
 def _repo(tmp_path: Path, run_all: str) -> Path:
@@ -54,25 +51,31 @@ def _script(repo: Path, home: Path, *args: str) -> subprocess.CompletedProcess[s
     )
 
 
-def test_start_returns_then_wait_reports_the_exit_code(tmp_path: Path) -> None:
-    # The fake runner records its arguments and fails, so the exit code must reach exit.json.
-    repo = _repo(
-        tmp_path,
-        "import json, sys, time\ntime.sleep(2)\nprint(json.dumps(sys.argv[1:]))\nsys.exit(3)\n",
-    )
+def _wait_record(repo: Path, home: Path) -> dict[str, object]:
+    waited = _script(repo, home, "wait", "--timeout", "30")
+    assert waited.returncode == 0, waited.stdout + waited.stderr
+    return json.loads(waited.stdout)
+
+
+def _manifest_with_pid(home: Path, pid: int) -> None:
+    state = home / "opc-bench"
+    state.mkdir(parents=True)
+    (state / "manifest.json").write_text(json.dumps({"pid": pid}))
+
+
+#: A runner that prints its arguments and the ledger line run_all.py prints, then fails.
+_RUNNER = """import json, sys, time
+time.sleep(2)
+print(json.dumps(sys.argv[1:]))
+print("# ledger: benchmarks/results/2026-01-01-abc1234-t1")
+sys.exit(3)
+"""
+
+
+def test_start_returns_at_once_with_the_manifest(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, _RUNNER)
     home = tmp_path / "home"
-    out = _script(
-        repo,
-        home,
-        "start",
-        "--case",
-        "supervisor",
-        "--tag",
-        "t1",
-        "--",
-        "--tag",
-        "harness",
-    )
+    out = _script(repo, home, "start", "--case", "supervisor", "--", "--tag", "x")
     assert out.returncode == 0, out.stderr
     assert not (
         home / "opc-bench" / "exit.json"
@@ -85,6 +88,7 @@ def test_start_returns_then_wait_reports_the_exit_code(tmp_path: Path) -> None:
         check=True,
     )
     assert manifest["commit"] == sha.stdout.strip()
+    assert manifest["cwd"] == str(repo)
     assert manifest["workspace"] == {"name": "ws", "id": "id-1"}
     assert manifest["delete"]["arguments"] == {
         "workspace_id": "id-1",
@@ -95,23 +99,47 @@ def test_start_returns_then_wait_reports_the_exit_code(tmp_path: Path) -> None:
         "--ledger",
         "--case",
         "supervisor",
-        "--tag",
-        "t1",
         "--",
         "--tag",
-        "harness",
+        "x",
     ]
-    stamp = time.strftime("%Y-%m-%d", time.gmtime())
-    assert manifest["ledger_dir"] == str(
-        repo / "benchmarks" / "results" / f"{stamp}-{sha.stdout[:7]}-t1"
-    )
     assert json.loads((home / "opc-bench" / "manifest.json").read_text()) == manifest
 
-    waited = _script(repo, home, "wait", "--timeout", "30")
-    assert waited.returncode == 0, waited.stdout + waited.stderr
-    assert json.loads(waited.stdout)["exit_code"] == 3
-    log = (home / "opc-bench" / "run.log").read_text()
-    assert json.loads(log) == manifest["command"][2:]
+
+def test_exit_record_carries_the_exit_code_and_the_ledger_dir_the_run_printed(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path, _RUNNER)
+    home = tmp_path / "home"
+    assert _script(repo, home, "start", "--case", "supervisor").returncode == 0
+    record = _wait_record(repo, home)
+    assert record["exit_code"] == 3
+    assert record["ledger_dir"] == str(
+        repo / "benchmarks/results/2026-01-01-abc1234-t1"
+    )
+    log = (home / "opc-bench" / "run.log").read_text().splitlines()
+    assert json.loads(log[0]) == ["--ledger", "--case", "supervisor"]
+
+
+def test_exit_record_has_no_ledger_dir_when_the_run_printed_none(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path, "")
+    home = tmp_path / "home"
+    assert _script(repo, home, "start").returncode == 0
+    record = _wait_record(repo, home)
+    assert record["exit_code"] == 0
+    assert record["ledger_dir"] is None
+
+
+def test_the_run_has_its_own_session(tmp_path: Path) -> None:
+    # A run in the starting shell's session would die with that shell when the MCP call ends.
+    repo = _repo(tmp_path, "import time\ntime.sleep(3)\n")
+    home = tmp_path / "home"
+    out = _script(repo, home, "start")
+    assert out.returncode == 0, out.stderr
+    assert os.getsid(json.loads(out.stdout)["pid"]) != os.getsid(0)
+    _wait_record(repo, home)
 
 
 def test_start_refuses_a_second_run(tmp_path: Path) -> None:
@@ -130,26 +158,25 @@ def test_wait_times_out_while_the_run_is_going(tmp_path: Path) -> None:
     waited = _script(repo, home, "wait", "--timeout", "0.2")
     assert waited.returncode == 1
     assert "still running" in waited.stdout
-    assert _script(repo, home, "wait", "--timeout", "30").returncode == 0
+    _wait_record(repo, home)
 
 
 def test_wait_reports_a_run_killed_before_its_exit_record(tmp_path: Path) -> None:
     gone = subprocess.Popen([sys.executable, "-c", ""])
     gone.wait()
-    state = tmp_path / "home" / "opc-bench"
-    state.mkdir(parents=True)
-    manifest = {
-        "exit": str(state / "exit.json"),
-        "log": str(state / "run.log"),
-        "pid": gone.pid,
-    }
-    (state / "manifest.json").write_text(json.dumps(manifest))
-    waited = _script(tmp_path, tmp_path / "home", "wait", "--timeout", "5")
-    assert waited.returncode == 0
+    _manifest_with_pid(tmp_path / "home", gone.pid)
+    assert _wait_record(tmp_path, tmp_path / "home")["exit_code"] is None
+
+
+def test_wait_treats_a_zombie_run_as_over(tmp_path: Path) -> None:
+    zombie = subprocess.Popen([sys.executable, "-c", ""])
+    # Not reaped until after wait: the exited child stays a zombie that os.kill(pid, 0) still finds.
+    while (
+        Path(f"/proc/{zombie.pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    ):
+        time.sleep(0.01)
+    _manifest_with_pid(tmp_path / "home", zombie.pid)
+    waited = _script(tmp_path, tmp_path / "home", "wait", "--timeout", "3")
+    zombie.wait()
+    assert waited.returncode == 0, waited.stdout
     assert json.loads(waited.stdout)["exit_code"] is None
-
-
-def test_tag_is_read_before_the_harness_arguments_only() -> None:
-    assert coder_run._tag(["--case", "x", "--tag", "a", "--", "--tag", "b"]) == "a"
-    assert coder_run._tag(["--tag=a"]) == "a"
-    assert coder_run._tag(["--case", "x", "--", "--tag", "b"]) is None
