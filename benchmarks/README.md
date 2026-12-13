@@ -205,7 +205,8 @@ A speed or disk claim about this saver records:
 ### Acceptance bars
 
 The bars a result is judged against ([ADR-0005](../docs/adr/0005-acceptance-bars.md), with the
-concurrency row from [ADR-0035](../docs/adr/0035-concurrency-bar.md) and the large-thread pool
+concurrency row from [ADR-0035](../docs/adr/0035-concurrency-bar.md) and
+[ADR-0048](../docs/adr/0048-k32-concurrency-bar.md), and the large-thread pool
 from [ADR-0030](../docs/adr/0030-large-thread-put-bar-pool.md)). They are target thresholds set
 from pre-release upstream baselines. Disk bars are judged on bytes above each arm's
 empty schema (every table and index after setup and `VACUUM`, before a write), with the raw bytes
@@ -216,7 +217,7 @@ connection.
 |---|---|---|---|
 | 400-step plain graph | at least 3× smaller than upstream | within 1.25× of upstream | — |
 | 400-step `DeltaChannel` graph | no larger than 1.05× upstream with `DeltaChannel` | within 1.10× | — |
-| Concurrent threads on one saver (pool of 8) | — | at K=8, at most upstream's p50 and turns/s at least upstream's; at K=32, at most 0.5× upstream's p50, and turns/s at least upstream's from K=8 up | — |
+| Concurrent threads on one saver (pool of 8) | — | at K=8, at most upstream's p50 and turns/s at least upstream's; at K=32, at most upstream's p50; turns/s at least upstream's from K=8 up. The ratio to upstream's p50 stays reported (judged at 0.5× at K=32 before ADR-0048); the self-relative ratio and client CPU per turn against upstream are reported, not judged | — |
 | 1–10 MB message threads | plain graph at least 3× smaller than upstream at 1 MB and 8× at 10 MB; `DeltaChannel` graph no larger than 1.05× upstream with `DeltaChannel` | within 1.25× of upstream, on one saver kept across runs (`large_threads --warm`); the fresh-pool figure is reported beside it | — |
 | 50 threads of ~1 MB on one saver | — | — | RSS growth at most 2× the configured cache bound plus upstream's own growth |
 

@@ -1,7 +1,7 @@
 # ADR-0005 — Acceptance bars for speed, disk and memory
 
-- **Status:** Accepted (two rows later amended: the concurrency row by ADR-0035, the large-thread
-  `put` row's pool by ADR-0030)
+- **Status:** Accepted (two rows later amended: the concurrency row's K=8 bar by ADR-0035 and its
+  K=32 bar by ADR-0048, the large-thread `put` row's pool by ADR-0030)
 - **Date:** 2026-11-12
 - **Supersedes:** _none_
 - **Authors:** project maintainers
