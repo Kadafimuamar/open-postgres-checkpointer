@@ -21,11 +21,11 @@ Numbers are **`measured`** unless labelled **`inferred`** ([labels](README.md#la
 |---|---|
 | Ledger | [`benchmarks/results/2026-12-13-66c50f9/`](https://github.com/davidallada/open-postgres-checkpointer/tree/main/benchmarks/results/2026-12-13-66c50f9) |
 | Commit | `66c50f9`, clean in both runs |
-| Host | Coder workspace (template `agent`, 4 CPU and 8 GB requested, Docker sidecar), one job at a time |
+| Host | Coder workspace (template `agent`), one job at a time; the run record sees the node's 24 CPUs and `mem_total_kb` 96,437,744 (`four_arm.py.json`) |
 | Server | `postgres:16` testcontainer (16.16), `default_toast_compression=pglz`, `fsync` and `synchronous_commit` on |
 | Versions | langgraph 1.2.24, langgraph-checkpoint 4.3.2, langgraph-checkpoint-postgres 3.2.0, psycopg 3.3.9, Python 3.13.14 |
 | Four-arm run | `just bench` (the `four-arm` case): `four_arm.py.out` / `.json`, PASS, 2,887 s, `contended: false` (peak load per core 0.435, peak PSI IO `full avg10` 1.31 %), no server checkpoint inside a timed window |
-| Attribution run | `issue50_claimed_ab.py.txt` (the script, run as `uv run python <script> --n 400 --reps 3 --samples 500` from the repo root) → `issue50_claimed_ab.out`, 368 s, `contended: false` (peak load per core 0.252, peak PSI IO `full avg10` 0.59 %) |
+| Attribution run | `issue50_claimed_ab.py.txt` (the script, run as `uv run python <script> --n 400 --reps 3 --samples 500` from the repo root) → `issue50_claimed_ab.out`, 368 s, `contended: false` (peak load per core 0.252, peak PSI IO `full avg10` 0.59 %). Not a `run_all.py` case, so it has no run record: its commit and host lines are the script's own output (`issue50_claimed_ab.out` lines 1 and 1008–1009) |
 
 The attribution script is benchmark-local. It swaps the two writes statements in its own
 process for a variant whose already-claimed arm only reads the head row: no `nextval`, no
