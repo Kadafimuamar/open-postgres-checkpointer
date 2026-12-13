@@ -38,8 +38,8 @@ the graphs):
             ``W-delta`` on tables that are never analysed: a new adopter's database.
 
 Planner statistics are a fixed condition of every timed run: it drives
-:func:`warmup_turns` untimed, then runs ``ANALYZE`` on its tables (:func:`analyze`) and
-times the rest. A workload with ``statistics=False`` turns autovacuum off on its tables before
+:func:`warmup_turns` untimed, then :func:`start_timing` runs ``ANALYZE`` on its database and
+forgets the saver's recorded calls, and the rest is timed. A workload with ``statistics=False`` turns autovacuum off on its tables before
 the first turn (:func:`autovacuum_off`) and is never analysed. Otherwise autovacuum's
 arrival part-way through a run decides the plan each pool connection caches.
 """

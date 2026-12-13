@@ -38,9 +38,10 @@ Shapes, sequential only, on each graph's arms: ``W-send`` / ``W-send-delta`` (th
 at an ``interrupt`` and is resumed); see ``_greenfield``'s workloads. ``W-delta-nostats``
 is ``W-delta`` on tables never analysed, beside it.
 
-Planner statistics, in both sections: each run drives its first ``_greenfield.warmup_turns``
-turns untimed, runs ``ANALYZE`` (except ``W-delta-nostats``) and times the rest; every figure
-above but disk and RSS covers the timed turns only.
+Planner statistics, in every section (the sync savers' included): each run drives its first
+``_greenfield.warmup_turns`` turns untimed, runs ``ANALYZE`` (except ``W-delta-nostats``) and
+times the rest; every figure but disk, RSS and a sequential cell's ``seed`` (the whole run's
+wall time) covers the timed turns only.
 
 Every arm, in both sections, also times ``aput_writes`` and ``aget_delta_channel_history``
 (only a ``DeltaChannel`` graph reads the latter) while the graph ran: wall time, and per
