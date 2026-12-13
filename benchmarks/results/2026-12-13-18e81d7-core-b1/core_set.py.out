@@ -1,0 +1,41 @@
+server: PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit | default_toast_compression=pglz
+pool size: 8 connections on every arm
+ours base cache: 67,108,864 bytes
+EMPTY upstream schema bytes after setup + VACUUM=131,072
+EMPTY ours     schema bytes after setup + VACUUM=245,760
+
+## 1. Big appends — +1 MB per step, 30 steps
+b1-plain-1MB             upstream steps=30    total=   213,803,008 above-empty=   213,671,936 used-above-empty=   213,522,240 per-table={'checkpoints': 188416, 'checkpoint_blobs': 200400896, 'checkpoint_writes': 13156352, 'checkpoint_migrations': 57344} aput p50/p95=33.49/841.85ms get p50/p95=308.70/327.06ms state p50/p95=304.79/322.13ms client cpu/step p50/p95=75.96/140.77ms
+    b1-plain-1MB upstream: rss growth=502.4MB roundtrip=ok
+    aput ms per step: 82 112 141 170 212 247 262 301 330 366 385 407 453 460 526 566 599 607 639 708 729 750 820 840 854 896 916 922 978 1045
+b1-plain-1MB             ours     steps=30    total=    68,771,840 above-empty=    68,526,080 used-above-empty=    68,382,432 per-table={'opc_migrations': 57344, 'checkpoint_writes': 10428416, 'checkpoint_blobs': 57860096, 'checkpoints': 212992, 'opc_blob_patch': 81920, 'opc_patching_off': 8192, 'opc_thread_head': 65536, 'checkpoint_migrations': 57344} aput p50/p95=3.33/164.29ms get p50/p95=85.83/108.27ms state p50/p95=75.64/79.64ms client cpu/step p50/p95=108.61/330.22ms {'stored:messages:zstd_full': 12, 'stored:messages:patch': 18, 'stored:__start__:serde_bytes': 30}
+    b1-plain-1MB ours: rss growth=357.2MB roundtrip=ok
+    aput ms per step: 34 52 67 79 84 46 110 41 134 50 60 182 50 67 219 62 78 103 278 79 93 109 132 393 77 94 108 137 153 428
+    stored kinds of messages by version: FFFFFPFPFPPFPPFPPPFPPPPFPPPPPF
+    stored kinds of __start__ by version: UUUUUUUUUUUUUUUUUUUUUUUUUUUUUU
+b1-delta-1MB             upstream steps=30    total=    13,426,688 above-empty=    13,295,616 used-above-empty=    13,244,288 per-table={'checkpoint_migrations': 57344, 'checkpoints': 180224, 'checkpoint_blobs': 81920, 'checkpoint_writes': 13107200} aput p50/p95=2.69/35.74ms get p50/p95=0.97/2.76ms state p50/p95=153.09/164.76ms client cpu/step p50/p95=29.91/88.64ms
+    b1-delta-1MB upstream: rss growth=110.2MB roundtrip=ok
+    aput ms per step: 43 36 36 35 35 33 34 37 36 35 41 6 41 38 42 38 37 39 36 38 36 6 38 35 37 39 36 38 35 44
+b1-delta-1MB             ours     steps=30    total=    10,993,664 above-empty=    10,747,904 used-above-empty=    10,581,568 per-table={'checkpoint_migrations': 57344, 'opc_migrations': 57344, 'checkpoint_writes': 10477568, 'checkpoints': 221184, 'opc_patching_off': 8192, 'opc_blob_patch': 24576, 'checkpoint_blobs': 81920, 'opc_thread_head': 65536} aput p50/p95=2.06/4.88ms get p50/p95=2.28/3.11ms state p50/p95=77.48/85.40ms client cpu/step p50/p95=47.31/74.81ms {'stored:__start__:serde_bytes': 30}
+    b1-delta-1MB ours: rss growth=26.6MB roundtrip=ok
+    aput ms per step: 16 11 11 10 9 7 6 7 7 7 6 7 8 7 9 7 6 6 6 6 6 6 6 6 6 7 6 6 7 5
+    stored kinds of __start__ by version: UUUUUUUUUUUUUUUUUUUUUUUUUUUUUU
+
+## 1. Big appends — +10 MB per step, 30 steps
+b1-plain-10MB            upstream steps=30    total= 2,131,173,376 above-empty= 2,131,042,304 used-above-empty= 2,130,899,200 per-table={'checkpoints': 221184, 'checkpoint_migrations': 57344, 'checkpoint_blobs': 2001584128, 'checkpoint_writes': 129310720} aput p50/p95=316.65/8233.09ms get p50/p95=2950.67/3015.96ms state p50/p95=2933.34/3035.63ms client cpu/step p50/p95=709.75/1417.51ms
+    b1-plain-10MB upstream: rss growth=4531.6MB roundtrip=ok
+    aput ms per step: 693 1022 1295 1651 2074 2482 2670 3031 3371 3799 3925 4294 4606 4880 5246 5571 5969 6173 6662 6887 7167 7314 7763 8036 8398 8661 8881 9429 9831 10106
+b1-plain-10MB            ours     steps=30    total= 1,652,064,256 above-empty= 1,651,818,496 used-above-empty= 1,651,634,176 per-table={'opc_thread_head': 65536, 'checkpoint_writes': 101425152, 'opc_migrations': 57344, 'checkpoint_blobs': 1550163968, 'opc_blob_patch': 81920, 'checkpoints': 204800, 'opc_patching_off': 8192, 'checkpoint_migrations': 57344} aput p50/p95=9.02/3117.62ms get p50/p95=1334.45/1427.15ms state p50/p95=1337.86/1367.56ms client cpu/step p50/p95=2156.84/3866.10ms {'stored:messages:zstd_full': 29, 'stored:messages:patch': 1, 'stored:__start__:serde_bytes': 30}
+    b1-plain-10MB ours: rss growth=2052.8MB roundtrip=ok
+    aput ms per step: 198 424 586 700 916 377 1086 1108 1227 1391 1517 1794 1796 2023 2040 2286 2434 2469 2527 2478 2703 2726 2862 2975 3061 3229 3277 3462 3448 3617
+    stored kinds of messages by version: FFFFFPFFFFFFFFFFFFFFFFFFFFFFFF
+    stored kinds of __start__ by version: UUUUUUUUUUUUUUUUUUUUUUUUUUUUUU
+b1-delta-10MB            upstream steps=30    total=   129,630,208 above-empty=   129,499,136 used-above-empty=   129,427,104 per-table={'checkpoint_blobs': 81920, 'checkpoint_migrations': 57344, 'checkpoints': 188416, 'checkpoint_writes': 129302528} aput p50/p95=5.91/316.83ms get p50/p95=1.20/3.44ms state p50/p95=1460.15/1543.12ms client cpu/step p50/p95=413.48/738.60ms
+    b1-delta-10MB upstream: rss growth=1044.1MB roundtrip=ok
+    aput ms per step: 356 332 326 357 331 320 316 304 10 315 323 315 299 310 308 307 318 310 312 318 312 309 324 316 315 312 303 327 307 320
+b1-delta-10MB            ours     steps=30    total=   101,941,248 above-empty=   101,695,488 used-above-empty=   101,536,288 per-table={'opc_blob_patch': 24576, 'checkpoint_migrations': 57344, 'opc_migrations': 57344, 'opc_patching_off': 8192, 'checkpoint_blobs': 81920, 'opc_thread_head': 65536, 'checkpoint_writes': 101408768, 'checkpoints': 237568} aput p50/p95=2.49/19.17ms get p50/p95=2.37/3.33ms state p50/p95=995.43/1042.60ms client cpu/step p50/p95=545.44/955.78ms {'stored:__start__:serde_bytes': 30}
+    b1-delta-10MB ours: rss growth=524.6MB roundtrip=ok
+    aput ms per step: 19 15 13 15 8 14 16 14 15 10 9 10 22 22 12 21 22 20 22 26 13 21 21 23 23 22 13 24 24 23
+    stored kinds of __start__ by version: UUUUUUUUUUUUUUUUUUUUUUUUUUUUUU
+
+wall: 661s
