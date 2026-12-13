@@ -35,8 +35,9 @@ runs, `18e81d7` first):
 
 The premium is patching's: `ours-core` sits near 1.0×. It buys 0.148× upstream's bytes on the
 400-step plain graph and 0.977× on the `DeltaChannel` graph. Inside the `18e81d7` run the ratio
-is noisy: taken per repetition (ours against upstream in the same repetition), it spans 0.17 on
-the plain graph at K=8 (1.03–1.19×) and 0.12 on the `DeltaChannel` graph at K=32 (1.07–1.19×).
+is noisy: taken per repetition (ours against upstream in the same repetition), it spans 0.165 on
+the plain graph at K=8 (1.026–1.190×) and 0.123 on the `DeltaChannel` graph at K=32
+(1.070–1.193×).
 
 ## Decision
 
@@ -56,9 +57,9 @@ Client CPU per turn, compared with upstream at the same K, stays a reported numb
   graph already sits at 0.84×.
 - **Client CPU per turn at most 1.0× upstream's** — rejected: patching spends client CPU to save
   disk by design, so ours fails it in every run.
-- **Client CPU per turn within a margin, such as 1.25×** — rejected: the ratio spans up to 0.17
+- **Client CPU per turn within a margin, such as 1.25×** — rejected: the ratio spans up to 0.165
   across the repetitions of one run, so a margin set from it either never fails or fails on noise.
-  From K=8 up our process is CPU-bound at a near-constant 1.05–1.09 cores, so turns/s is about
+  From K=8 up our process is CPU-bound at a near-constant 1.01–1.10 cores, so turns/s is about
   those cores / client CPU per turn. The turns/s bar therefore already fails once our CPU per turn
   passes our cores / upstream's turns/s: at K=32 about 1.39× upstream's CPU per turn on the
   `DeltaChannel` graph and 1.72× on the plain graph (`inferred` from the `18e81d7` run's medians).
