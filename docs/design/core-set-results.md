@@ -456,7 +456,8 @@ ledgers `2026-12-13-66c50f9-i49b9` and `…-i49b9b`. Value storage in KB as abov
   bytes, at 1–2 KB 0.67–0.75×, and `wide50` 0.80×; each figure moved by at most 0.04× between
   the two runs.
 - **Patched small reads (`scratch1024`, `scratch2048`) no longer show a steady penalty:** ours'
-  p50 was 1.72–5.60 ms against upstream's 1.47–3.40 ms, and the order flipped between runs. With
+  p50 was 1.72–5.60 ms against upstream's 1.47–3.40 ms. For `scratch1024` the order flipped between
+  runs; for `scratch2048` upstream was faster in both (1.47 vs 5.60 ms, 1.79 vs 2.09 ms). With
   20 reads per variant, run-to-run swings (up to 3× on one variant) are larger than any gap, so
   no ratio is quoted; the 2.9–3.4× of `core689` does not reproduce.
 - **`wide50` reads stay slower in both runs:** 7.09 and 5.08 ms against 1.99 and 2.08 ms
