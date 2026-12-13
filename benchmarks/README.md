@@ -321,7 +321,9 @@ runs as one case per graph, each with both savers, so the two savers it compares
    directory that is not a run of a baseline case, or that ran other than its case's own
    command (arguments after `--` included), is listed as ignored and does not count. Of several
    runs of a case it judges the latest quotable one, so a re-run on a later day replaces a
-   contended first run, and an extra run (a full-argument A/B, say) cannot displace a good one.
+   contended first run, and an extra run (a full-argument A/B, say) cannot fail the check. A
+   later quotable extra run is judged in place of the case's own run and counts in the wall
+   time, so leave such runs out of the directories you pass.
    It exits 1 when a case has no run that counts, the runs are of more than one commit, or a
    case's judged run failed, is dirty or is contended (`contended` `null` included). Re-run each run it names on
    a new workspace, then check again.
