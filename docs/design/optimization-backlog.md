@@ -33,7 +33,7 @@ Each item ran interleaved against its base on one Coder workspace, six runs each
 
 | # | Optimization | Where | Measured before → after | Delta |
 |---|---|---|---|---|
-| 3.1 | `BaseCache.drop_threads` walks the `(thread_id, checkpoint_ns)` index instead of every held base | `_patch.py` | **`measured`** (in-process, one thread of 10 bases dropped, base `66c50f9` vs `102d5bb`): 10,000 bases held `310.8–323.6 µs` → **`20.7–28.0 µs`**; 60,000 held `2,603–2,756 µs` → **`115.8–141.2 µs`**; 100 held `5.2–6.0 µs` → `3.8–3.9 µs`. No ledger case deletes threads under a large cache, so this is a scratch measurement, not a ledger run | **−91% to −96%** with 10,000+ bases |
+| 3.1 | `BaseCache.drop_threads` walks the `(thread_id, checkpoint_ns)` index instead of every held base | `_patch.py` | **`inferred`** (partial measurement from an uncommitted in-process script, one thread of 10 bases dropped, base `66c50f9` vs `102d5bb`): 10,000 bases held `310.8–323.6 µs` → **`20.7–28.0 µs`**; 60,000 held `2,603–2,756 µs` → **`115.8–141.2 µs`**; 100 held `5.2–6.0 µs` → `3.8–3.9 µs`. No ledger case deletes threads under a large cache, so this is a scratch measurement, not a ledger run | **−91% to −96%** with 10,000+ bases |
 
 ### Earlier pass (commit `fbda731`)
 

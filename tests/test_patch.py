@@ -455,6 +455,22 @@ def test_dropping_threads_drops_their_bases_in_every_namespace() -> None:
     assert cache.held == MIN_COMPRESS_BYTES
 
 
+def test_dropping_a_thread_drops_every_channel_of_its_scope_after_an_eviction() -> None:
+    cache = BaseCache(bound=3 * MIN_COMPRESS_BYTES, min_base_bytes=MIN_COMPRESS_BYTES)
+    bases = [
+        Base.from_raw("1", c * MIN_COMPRESS_BYTES, 10) for c in (b"1", b"2", b"3", b"4")
+    ]
+    cache.put(("t1", "", "m1"), bases[0])
+    cache.put(("t1", "", "m2"), bases[1])
+    cache.put(("t2", "", "m3"), bases[2])
+    cache.put(("t1", "", "m4"), bases[3])  # evicts ("t1", "", "m1")
+
+    cache.drop_threads({"t1"})
+
+    assert [cache.get(("t1", "", c)) for c in ("m1", "m2", "m4")] == [None, None, None]
+    assert cache.held == MIN_COMPRESS_BYTES
+
+
 class _CountingDict(dict[tuple[str, str], dict[str, Base]]):
     """Counts the scopes every scan of the cache's scope index visits."""
 
