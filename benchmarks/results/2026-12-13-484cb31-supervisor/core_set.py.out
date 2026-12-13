@@ -1,0 +1,18 @@
+server: PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit | default_toast_compression=pglz
+pool size: 8 connections on every arm
+ours base cache: 67,108,864 bytes
+EMPTY upstream schema bytes after setup + VACUUM=131,072
+EMPTY ours     schema bytes after setup + VACUUM=245,760
+
+## 7. Supervisor — 20 steps: a subgraph call, then 50 Send workers of 10 KB each
+b7-plain                 upstream steps=20    total=   301,113,344 above-empty=   300,982,272 used-above-empty=   300,062,688 per-table={'checkpoints': 262144, 'checkpoint_blobs': 211402752, 'checkpoint_writes': 89391104, 'checkpoint_migrations': 57344} aput p50/p95=133.17/482.31ms get p50/p95=91.73/112.77ms state p50/p95=89.10/107.78ms client cpu/step p50/p95=252.27/363.34ms
+    b7-plain upstream: rss growth=268.6MB roundtrip=ok
+b7-plain                 ours     steps=20    total=   151,453,696 above-empty=   151,207,936 used-above-empty=   149,705,824 per-table={'checkpoint_blobs': 81166336, 'checkpoints': 278528, 'opc_patching_off': 8192, 'opc_migrations': 57344, 'checkpoint_writes': 69713920, 'opc_blob_patch': 90112, 'checkpoint_migrations': 57344, 'opc_thread_head': 81920} aput p50/p95=29.11/100.02ms get p50/p95=14.18/31.64ms state p50/p95=13.02/42.99ms client cpu/step p50/p95=296.98/497.96ms {'stored:messages@sub:zstd_full': 19, 'stored:messages@sub:serde_bytes': 2, 'stored:messages@sub:patch': 19, 'stored:messages:serde_bytes': 1, 'stored:messages:zstd_full': 10, 'stored:messages:patch': 29, 'stored:__pregel_tasks:zstd_full': 20, 'stored:__pregel_tasks:serde_bytes': 20, 'stored:__start__@sub:zstd_full': 19, 'stored:__start__@sub:serde_bytes': 1, 'stored:__start__:serde_bytes': 20}
+    b7-plain ours: rss growth=194.7MB roundtrip=ok
+    b7-plain ours: subgraph full copies 38 = 60,798,532 B; against the root's copy 38 would patch, 4,654,075 B
+b7-delta                 upstream steps=20    total=   131,284,992 above-empty=   131,153,920 used-above-empty=   130,279,968 per-table={'checkpoint_writes': 89358336, 'checkpoints': 311296, 'checkpoint_blobs': 41558016, 'checkpoint_migrations': 57344} aput p50/p95=2.40/174.43ms get p50/p95=0.91/2.03ms state p50/p95=483.58/566.62ms client cpu/step p50/p95=240.98/470.74ms
+    b7-delta upstream: rss growth=626.3MB roundtrip=ok
+b7-delta                 ours     steps=20    total=   101,965,824 above-empty=   101,720,064 used-above-empty=   100,254,624 per-table={'checkpoint_migrations': 57344, 'opc_thread_head': 65536, 'checkpoint_writes': 69713920, 'opc_patching_off': 8192, 'opc_migrations': 57344, 'checkpoint_blobs': 31752192, 'opc_blob_patch': 24576, 'checkpoints': 286720} aput p50/p95=3.50/65.46ms get p50/p95=1.66/13.34ms state p50/p95=366.77/400.35ms client cpu/step p50/p95=349.19/533.07ms {'stored:__pregel_tasks:zstd_full': 20, 'stored:__pregel_tasks:serde_bytes': 20, 'stored:__start__@sub:zstd_full': 19, 'stored:__start__@sub:serde_bytes': 1, 'stored:__start__:serde_bytes': 20}
+    b7-delta ours: rss growth=241.0MB roundtrip=ok
+
+wall: 79s
