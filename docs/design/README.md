@@ -16,6 +16,7 @@ decision records in [Decisions](../adr/README.md).
 | [Cold-pool `put` planning cost](put-planning-cold-pools.md) | Why a fresh pool pays Postgres planning time on `DeltaChannel` puts |
 | [Concurrent `put` profile](concurrent-put-profile.md) | Where time is spent under 8-thread concurrency on one event loop |
 | [Optimization backlog](optimization-backlog.md) | Flagged performance/allocation candidates, items to confirm, and ruled-out ideas |
+| [The already-claimed `aput_writes` arm](claimed-writes-arm.md) | What a fenced write costs once its run holds the claim, on the parallel-`Send` case, and the options if it ever matters |
 | [Soak under an agent workload](soak-2026-12-13.md) | Three hours of a tool-calling agent graph: memory, `stats()`, growth, `ext` reads, `opc-calibrate`, and the parked items it triggers |
 
 ## Labels on numbers

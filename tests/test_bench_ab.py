@@ -1,0 +1,198 @@
+"""Unit tests for the commit A/B table (``benchmarks/_ab.py``). No database: the runs are
+fixture ledger directories with ``four_arm.py.out`` lines in the harness's own format."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+BENCH = Path(__file__).resolve().parents[1] / "benchmarks"
+sys.path.insert(0, str(BENCH))
+_ab = importlib.import_module("_ab")
+_facts = importlib.import_module("_facts")
+
+
+def _conc(rep: int, arm: str, turns_per_s: float) -> str:
+    return (
+        f"CONC W-delta  K=1   rep={rep} {arm:<18} turns/s={turns_per_s:8.1f} "
+        "aput p50/p95=1.97/7.50ms client cpu/turn=12.09ms rss growth=1.2MB puts=300 "
+        "roundtrip=ok(1 threads)"
+    )
+
+
+def _run_dir(root: Path, name: str, sha: str, turns: list[float]) -> Path:
+    """A ledger directory of one run: ours's K=1 turns/s per repetition, plus lines the
+    table must skip (an aggregate, a lag run)."""
+    d = root / name
+    d.mkdir()
+    lines = [_conc(rep, "ours", t) for rep, t in enumerate(turns)]
+    lines += [
+        "CONC-MEDIAN W-delta  K=1   ours               aput p50 per rep=1.97ms median=1.97ms",
+        "LAG  W-delta  K=1   ours               loop lag p50/p95=0.19/1.46ms",
+    ]
+    (d / _ab.OUT).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    record = {
+        "commit": {"sha": sha, "short_sha": sha[:7], "dirty": False},
+        "verdict": "PASS",
+        "host": {"contended": False, "io_full_peak": 0.0},
+        "cmd": "uv run python benchmarks/four_arm.py --ks 1",
+    }
+    (d / _ab.RECORD).write_text(json.dumps(record), encoding="utf-8")
+    return d
+
+
+def test_table_pools_every_repetition_of_both_runs_per_commit(tmp_path: Path) -> None:
+    # PR 69's ours K=1 turns/s: base 66c50f9, fix 3ec23f6, run base, fix, base, fix.
+    base, fix = "6" * 40, "3" * 40
+    dirs = [
+        _run_dir(tmp_path, "b1", base, [40.7, 45.1, 42.7]),
+        _run_dir(tmp_path, "f1", fix, [41.0, 42.9, 40.6]),
+        _run_dir(tmp_path, "b2", base, [39.5, 38.2, 40.0]),
+        _run_dir(tmp_path, "f2", fix, [46.3, 36.6, 52.8]),
+    ]
+
+    table = _ab.summarize(dirs)
+
+    assert (
+        "| CONC W-delta K=1 | ours | turns/s | 6 | 40.35 | 38.2..45.1 | 6.9 "
+        "| 6 | 41.95 | 36.6..52.8 | 16.2 | +1.6 (+4.0%) |"
+    ) in table.splitlines()
+    assert "| CONC W-delta K=1 | ours | aput p95 (ms) | 6 | 7.5 |" in table
+    assert "CONC-MEDIAN" not in table
+    assert "loop lag" not in table
+
+
+def test_a_side_without_the_row_shows_no_change(tmp_path: Path) -> None:
+    dirs = [
+        _run_dir(tmp_path, "b", "a" * 40, [10.0]),
+        _run_dir(tmp_path, "f", "b" * 40, []),
+    ]
+    row = "| CONC W-delta K=1 | ours | turns/s | 1 | 10 | 10..10 | 0 | 0 | - | - | - | - |"
+    assert row in _ab.summarize(dirs).splitlines()
+
+
+def test_parse_reads_two_word_arms_op_lines_and_thousands() -> None:
+    text = """\
+W-graph  N=400   rep=1 upstream pipeline total=    3,571,712 toast='pglz' seed=    8.3s put_p50/p95(last50)=1.32/2.60ms
+     aget_delta_channel_history W-delta N=400 rep=0 ours: calls=392 wall p50/p95=16.60/37.96ms statement p50/p95=11.16/30.14ms
+SYNC W-graph N=400   rep=0 ours sync      puts=1200 put p50/p95(last50)=0.90/1.10ms
+"""
+    reps = _ab.parse_reps(text)
+    assert reps == {
+        ("W-graph N=400", "upstream pipeline", "total"): [3571712.0],
+        ("W-graph N=400", "upstream pipeline", "seed (s)"): [8.3],
+        ("W-graph N=400", "upstream pipeline", "put_p50(last50) (ms)"): [1.32],
+        ("W-graph N=400", "upstream pipeline", "put_p95(last50) (ms)"): [2.60],
+        ("aget_delta_channel_history W-delta N=400", "ours", "calls"): [392.0],
+        ("aget_delta_channel_history W-delta N=400", "ours", "wall p50 (ms)"): [16.60],
+        ("aget_delta_channel_history W-delta N=400", "ours", "wall p95 (ms)"): [37.96],
+        ("aget_delta_channel_history W-delta N=400", "ours", "statement p50 (ms)"): [
+            11.16
+        ],
+        ("aget_delta_channel_history W-delta N=400", "ours", "statement p95 (ms)"): [
+            30.14
+        ],
+        ("SYNC W-graph N=400", "ours sync", "puts"): [1200.0],
+        ("SYNC W-graph N=400", "ours sync", "put p50(last50) (ms)"): [0.90],
+        ("SYNC W-graph N=400", "ours sync", "put p95(last50) (ms)"): [1.10],
+    }
+
+
+def test_an_ab_needs_exactly_two_commits(tmp_path: Path) -> None:
+    dirs = [
+        _run_dir(tmp_path, "a", "a" * 40, [1.0]),
+        _run_dir(tmp_path, "b", "a" * 40, [2.0]),
+    ]
+    with pytest.raises(SystemExit, match="exactly two commits"):
+        _ab.summarize(dirs)
+
+
+def test_checkout_is_the_named_commit_and_clean(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(  # noqa: S603 — fixed git arguments
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],  # noqa: S607
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    for text in ("one", "two"):
+        (repo / "f.txt").write_text(text, encoding="utf-8")
+        git("add", "f.txt")
+        git("commit", "-q", "-m", text)
+    first = git("rev-parse", "HEAD~1")
+
+    _ab.checkout(repo, first, tmp_path / "tree")
+
+    facts = _facts.commit_facts(tmp_path / "tree")
+    assert (facts["sha"], facts["dirty"]) == (first, False)
+    assert (tmp_path / "tree" / "f.txt").read_text(encoding="utf-8") == "one"
+
+
+def test_parse_reads_split_lines() -> None:
+    # A real line from benchmarks/results/2026-12-13-66c50f9-ab1/four_arm.py.out.
+    line = (
+        "     split W-delta K=1 rep=0 ours: pool_wait p50/p95=0.02/0.06ms "
+        "statement p50/p95=1.52/4.67ms codec_queue p50/p95=0.00/1.52ms "
+        "codec_run p50/p95=0.00/0.35ms codec_resume p50/p95=0.00/0.35ms "
+        "other p50/p95=0.05/0.21ms"
+    )
+    metrics = {metric: xs for (_, _, metric), xs in _ab.parse_reps(line).items()}
+    assert metrics == {
+        "pool_wait p50 (ms)": [0.02],
+        "pool_wait p95 (ms)": [0.06],
+        "statement p50 (ms)": [1.52],
+        "statement p95 (ms)": [4.67],
+        "codec_queue p50 (ms)": [0.0],
+        "codec_queue p95 (ms)": [1.52],
+        "codec_run p50 (ms)": [0.0],
+        "codec_run p95 (ms)": [0.35],
+        "codec_resume p50 (ms)": [0.0],
+        "codec_resume p95 (ms)": [0.35],
+        "other p50 (ms)": [0.05],
+        "other p95 (ms)": [0.21],
+    }
+
+
+def test_an_unreadable_repetition_line_is_an_error() -> None:
+    with pytest.raises(ValueError, match="cannot read"):
+        _ab.parse_reps("W-delta  N=400   rep=0 ours")
+
+
+#: A runner that writes a ledger directory and then fails, as run_all.py does on a FAIL.
+_FAILING_RUNNER = """
+import pathlib, sys
+run = pathlib.Path("benchmarks/results/2026-01-01-abc1234-ab1")
+run.mkdir(parents=True)
+(run / "four_arm.py.out").write_text("Traceback ...")
+print("# ledger: benchmarks/results/2026-01-01-abc1234-ab1")
+sys.exit(1)
+"""
+
+
+def test_a_failed_run_is_kept_outside_the_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree, scratch, results = tmp_path / "tree", tmp_path / "tmp", tmp_path / "results"
+    (tree / "benchmarks").mkdir(parents=True)
+    (tree / "benchmarks" / "run_all.py").write_text(_FAILING_RUNNER, encoding="utf-8")
+    scratch.mkdir()
+    monkeypatch.setattr(_ab, "RESULTS", results)
+    monkeypatch.setattr(_ab.tempfile, "tempdir", str(scratch))
+
+    with pytest.raises(SystemExit, match="kept at"):
+        _ab._run(tree, "ab1", [])
+
+    kept = scratch / "opc-ab-failed-2026-01-01-abc1234-ab1" / "four_arm.py.out"
+    assert kept.read_text(encoding="utf-8") == "Traceback ..."
+    assert not results.exists()

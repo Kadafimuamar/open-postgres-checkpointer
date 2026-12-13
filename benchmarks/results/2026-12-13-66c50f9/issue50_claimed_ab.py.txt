@@ -1,0 +1,303 @@
+"""Issue 50 scratch measurement: what the already-claimed arm of a fenced aput_writes costs.
+
+Run from a clean checkout's repo root:  uv run python <this file> [--n 400] [--reps 3]
+
+Benchmark-local only. The short-circuited variant is swapped in by replacing the module
+constants in this process; nothing in src/ changes.
+
+A  In-graph A/B on the W-send / W-send-delta workloads (four_arm.py's Send case) on the
+   "ours" arm: the shipped statement vs a variant whose already-claimed arm only *reads*
+   the head row (no nextval, no UPDATE, no row lock). Each aput_writes call is classed
+   claiming / claimed / unfenced by its read_id; wall and statement time per class.
+B  Server side, on a thread left in the claimed state: EXPLAIN (ANALYZE, BUFFERS, WAL) of
+   the shipped and the variant statement, per plan node (the UPDATE of opc_thread_head and
+   the next_seq CTE), and a plain interleaved execute loop of both.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+import uuid
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path.cwd() / "benchmarks"))
+
+import _facts
+import _greenfield as gf
+import _server
+import _stats
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+from open_postgres_checkpointer import _sql, aio
+
+REAL = {"upsert": _sql.UPSERT_WRITES_SQL, "insert": _sql.INSERT_WRITES_SQL}
+
+
+def _sub(text: str, old: str, new: str, count: int) -> str:
+    if text.count(old) != count:
+        raise SystemExit(f"variant: expected {count}x {old!r}, found {text.count(old)}")
+    return text.replace(old, new)
+
+
+def short_circuit(q: str) -> str:
+    held = """claim_held AS MATERIALIZED (
+    SELECT EXISTS (SELECT 1 FROM opc_thread_head h
+                   WHERE h.thread_id = %(thread_id)s AND %(checkpoint_ns)s = ''
+                     AND %(read_id)s::text IS NOT NULL
+                     AND h.claim_id = %(read_id)s::text AND abs(h.claim_seq) = h.seq)
+           AS h
+),
+next_seq AS MATERIALIZED ("""
+    q = _sub(q, "next_seq AS MATERIALIZED (", held, 1)
+    # next_seq and claimed: skip when the claim is already held
+    q = _sub(
+        q,
+        "      AND NOT (SELECT refused FROM refused)\n),\nparent AS",
+        "      AND NOT (SELECT refused FROM refused)\n"
+        "      AND NOT (SELECT h FROM claim_held)\n),\nparent AS",
+        1,
+    )
+    q = _sub(
+        q,
+        "      AND NOT (SELECT refused FROM refused)\n      AND (\n",
+        "      AND NOT (SELECT refused FROM refused)\n"
+        "      AND NOT (SELECT h FROM claim_held)\n      AND (\n",
+        1,
+    )
+    return _sub(
+        q,
+        "OR EXISTS (SELECT 1 FROM claimed)",
+        "OR (SELECT h FROM claim_held) OR EXISTS (SELECT 1 FROM claimed)",
+        1,
+    )
+
+
+SHORT = {k: short_circuit(v) for k, v in REAL.items()}
+VARIANTS = {"shipped": REAL, "short": SHORT}
+
+
+def use(variant: str) -> None:
+    _sql.UPSERT_WRITES_SQL = VARIANTS[variant]["upsert"]  # type: ignore[misc]
+    _sql.INSERT_WRITES_SQL = VARIANTS[variant]["insert"]  # type: ignore[misc]
+
+
+# ── classify each aput_writes call by its read_id ──
+_seen: set[str] = set()
+from collections import Counter
+_unfenced: Counter[str] = Counter()
+_kind: ContextVar[str | None] = ContextVar("kind", default=None)
+_captured: dict[str, Any] = {}
+_orig_aput_writes = aio.AsyncOpenPostgresCheckpointer.aput_writes
+_orig_fetch = aio.AsyncOpenPostgresCheckpointer._fetch
+
+
+async def aput_writes(self: Any, config: Any, writes: Any, task_id: str, task_path: str = "") -> None:
+    c = config.get("configurable", {})
+    tok = aio._head_token(c, c["thread_id"])
+    if c.get("checkpoint_ns", "") != "" or tok is None or tok.read_id is None:
+        kind = "unfenced"
+        why = "subgraph" if c.get("checkpoint_ns", "") != "" else ("no token" if tok is None else "no read_id")
+        _unfenced[f"{why} task_path={task_path.split('~')[0]} channels={[w[0] for w in writes]}"] += 1
+    elif tok.read_id in _seen:
+        kind = "claimed"
+    else:
+        _seen.add(tok.read_id)
+        kind = "claiming"
+    call = gf._CALL.get()
+    if call is not None:
+        call.kind = kind  # type: ignore[attr-defined]
+    reset = _kind.set(kind)
+    try:
+        await _orig_aput_writes(self, config, writes, task_id, task_path)
+    finally:
+        _kind.reset(reset)
+
+
+async def _fetch(self: Any, query: Any, params: Any) -> Any:
+    if _kind.get() == "claimed":
+        _captured["query"], _captured["params"] = query, dict(params)
+    return await _orig_fetch(self, query, params)
+
+
+aio.AsyncOpenPostgresCheckpointer.aput_writes = aput_writes  # type: ignore[method-assign]
+aio.AsyncOpenPostgresCheckpointer._fetch = _fetch  # type: ignore[method-assign]
+
+
+def p(xs: list[float]) -> str:
+    if len(xs) < 2:
+        return f"n={len(xs)}"
+    lo, hi = _stats.median_ci95(xs) if len(xs) >= 10 else (float("nan"), float("nan"))
+    return (
+        f"n={len(xs)} p50={_stats.quantile(xs, 0.5):.3f} [{lo:.3f},{hi:.3f}] "
+        f"p95={_stats.quantile(xs, 0.95):.3f} mean={sum(xs) / len(xs):.3f} sum={sum(xs):.1f}"
+    )
+
+
+async def phase_a(base: str, n: int, reps: int) -> None:
+    print(f"\n## A: in-graph A/B, arm ours, N={n}, reps={reps} (variants interleaved, rotated)")
+    for workload in ("W-send", "W-send-delta"):
+        calls: dict[str, list[Any]] = {"shipped": [], "short": []}
+        turns: dict[str, list[float]] = {"shipped": [], "short": []}
+        for rep in range(reps):
+            for variant in gf.rotated(["shipped", "short"], rep):
+                use(variant)
+                r = await gf.run_cell(base, workload, gf.ARMS["ours"], n, rep)
+                calls[variant] += r.writes
+                turns[variant] += r.step_cpu_ms
+                print(f"  {workload} rep={rep} {variant}: seed {r.seed_s:.1f}s, aput_writes calls={len(r.writes)}")
+                sys.stdout.flush()
+        use("shipped")
+        for variant, cs in calls.items():
+            print(f"\nA {workload} {variant}")
+            total_wall = sum(c.wall_ms for c in cs)
+            for kind in ("claiming", "claimed", "unfenced"):
+                ks = [c for c in cs if getattr(c, "kind", None) == kind]
+                if not ks:
+                    continue
+                print(f"  {kind:<9} calls={len(ks)} ({len(ks) / len(cs):.0%})"
+                      f" wall share={sum(c.wall_ms for c in ks) / total_wall:.1%}")
+                print(f"    wall      {p([c.wall_ms for c in ks])}")
+                print(f"    statement {p([c.stmt_ms - c.pool_ms for c in ks])}")
+                print(f"    pool_wait {p([c.pool_ms for c in ks])}")
+            print(f"  all       wall {p([c.wall_ms for c in cs])}")
+        print(f"  unfenced calls by reason (both variants): {dict(_unfenced)}")
+        _unfenced.clear()
+        for kind in ("claimed", "claiming"):
+            a = [c.stmt_ms - c.pool_ms for c in calls["shipped"] if getattr(c, "kind", None) == kind]
+            b = [c.stmt_ms - c.pool_ms for c in calls["short"] if getattr(c, "kind", None) == kind]
+            aw = [c.wall_ms for c in calls["shipped"] if getattr(c, "kind", None) == kind]
+            bw = [c.wall_ms for c in calls["short"] if getattr(c, "kind", None) == kind]
+            if a and b:
+                print(f"\nA {workload} {kind}: statement shipped vs short: {_stats.compare(a, b)};"
+                      f" p50 delta={_stats.quantile(a, .5) - _stats.quantile(b, .5):+.3f} ms;"
+                      f" wall: {_stats.compare(aw, bw)}; p50 delta={_stats.quantile(aw, .5) - _stats.quantile(bw, .5):+.3f} ms")
+
+
+def _walk(node: dict[str, Any], out: list[dict[str, Any]]) -> None:
+    out.append(node)
+    for ch in node.get("Plans", []):
+        _walk(ch, out)
+
+
+async def phase_b(base: str, samples: int) -> None:
+    print(f"\n## B: server side on a thread holding the claim, {samples} samples per variant")
+    slug = gf.bench_db_name("issue50_explain")
+    uri = await gf.new_db(base, slug)
+    use("shipped")
+    async with gf.open_saver(uri, gf.ARMS["ours"]) as saver:
+        msgs = gf.build_conversation(20, gf.SEND_WORKERS)
+        graph = gf.build_graph(msgs, delta=False, workers=gf.SEND_WORKERS).compile(checkpointer=saver)
+        await gf.drive_graph(graph, msgs, 20, gf.THREAD_ID, 2 + gf.SEND_WORKERS)
+    params0 = _captured["params"]
+    real_q = _captured["query"]
+    kind = "upsert" if real_q == REAL["upsert"] else "insert"
+    print(f"captured claimed call: {kind} statement, channels={params0['channels']}")
+    async with await AsyncConnection.connect(uri, autocommit=True, row_factory=dict_row) as conn:
+        head = await (await conn.execute("SELECT seq, claim_id, claim_seq FROM opc_thread_head")).fetchall()
+        print(f"head row seq={head[0]['seq']} claim_seq={head[0]['claim_seq']} claim held by the captured read_id: {head[0]['claim_id'] == params0['read_id']}")
+
+        async def run(q: str, explain: bool) -> Any:
+            prm = {**params0, "task_id": str(uuid.uuid4())}
+            seq0 = (await (await conn.execute("SELECT last_value FROM opc_head_seq")).fetchone())["last_value"]
+            t0 = time.perf_counter()
+            async with conn.cursor(binary=True, row_factory=dict_row) as cur:
+                await cur.execute(("EXPLAIN (ANALYZE, BUFFERS, WAL, VERBOSE, FORMAT JSON) " if explain else "") + q, prm)
+                rows = await cur.fetchall()
+            wall = (time.perf_counter() - t0) * 1e3
+            seq1 = (await (await conn.execute("SELECT last_value FROM opc_head_seq")).fetchone())["last_value"]
+            return rows, wall, seq1 - seq0
+
+        stats: dict[str, dict[str, list[float]]] = {}
+        for v in ("shipped", "short"):
+            stats[v] = {k: [] for k in ("exec", "upd_time", "upd_wal", "upd_dirtied", "nextval_loops", "seq_adv", "wal_total", "dirtied_total", "plain_wall")}
+        for i in range(samples):
+            for v in gf.rotated(["shipped", "short"], i):
+                rows, _, adv = await run(VARIANTS[v][kind], explain=True)
+                plan = rows[0]["QUERY PLAN"]
+                plan = plan if isinstance(plan, list) else json.loads(plan)
+                top = plan[0]
+                nodes: list[dict[str, Any]] = []
+                _walk(top["Plan"], nodes)
+                upd = [x for x in nodes if x.get("Node Type") == "ModifyTable" and x.get("Operation") == "Update"]
+                nxt = [x for x in nodes if x.get("Subplan Name") == "CTE next_seq"]
+                s = stats[v]
+                s["exec"].append(top["Execution Time"])
+                s["upd_time"].append(sum(x["Actual Total Time"] * x["Actual Loops"] for x in upd))
+                s["upd_wal"].append(sum(x.get("WAL Bytes", 0) for x in upd))
+                s["upd_dirtied"].append(sum(x.get("Shared Dirtied Blocks", 0) for x in upd))
+                s["nextval_loops"].append(sum(x["Actual Loops"] for x in nxt))
+                s["seq_adv"].append(adv)
+                s["wal_total"].append(top["Plan"].get("WAL Bytes", 0))
+                s["dirtied_total"].append(top["Plan"].get("Shared Dirtied Blocks", 0))
+                if i == 0:
+                    print(f"\n--- first EXPLAIN, {v} ---")
+                    print(json.dumps(top, indent=1)[:12000])
+        for i in range(samples * 4):
+            for v in gf.rotated(["shipped", "short"], i):
+                rows, wall, _ = await run(VARIANTS[v][kind], explain=False)
+                if rows[0]["refusal"] is not None:
+                    raise SystemExit(f"{v}: refused {rows[0]['refusal']}")
+                stats[v]["plain_wall"].append(wall)
+        for v, s in stats.items():
+            print(f"\nB {v}")
+            for k, xs in s.items():
+                print(f"  {k:<14} {p(xs)}")
+        # positive control: a new read's first write (claiming arm) must run nextval
+        hs = head[0]["seq"]
+        cur_seq = (await (await conn.execute("SELECT seq FROM opc_thread_head")).fetchone())["seq"]
+        params0 = {**params0, "read_id": uuid.uuid4().hex, "token_seq": str(cur_seq)}
+        rows, _, adv = await run(REAL[kind], explain=True)
+        plan = rows[0]["QUERY PLAN"]
+        plan = plan if isinstance(plan, list) else json.loads(plan)
+        nodes = []
+        _walk(plan[0]["Plan"], nodes)
+        print(f"\nB positive control (claiming arm, fresh read_id, token_seq={cur_seq}, start seq {hs}): "
+              f"next_seq loops={[x['Actual Loops'] for x in nodes if x.get('Subplan Name') == 'CTE next_seq']} sequence advanced by {adv}")
+        a, b = stats["shipped"]["plain_wall"], stats["short"]["plain_wall"]
+        print(f"\nB plain execute wall shipped vs short: {_stats.compare(a, b)};"
+              f" p50 delta={_stats.quantile(a, .5) - _stats.quantile(b, .5):+.3f} ms")
+        a, b = stats["shipped"]["exec"], stats["short"]["exec"]
+        print(f"B EXPLAIN execution time shipped vs short: {_stats.compare(a, b)};"
+              f" p50 delta={_stats.quantile(a, .5) - _stats.quantile(b, .5):+.3f} ms")
+    await gf.drop_db(base, slug)
+
+
+async def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n", type=int, default=400)
+    ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument("--samples", type=int, default=500)
+    ap.add_argument("--skip-a", action="store_true")
+    args = ap.parse_args()
+    base = _server.database_uri()
+    print(f"commit: {json.dumps(_facts.commit_facts(Path.cwd()))}")
+    print(f"server: {await gf.server_line(base)}")
+    print(f"pool size: {gf.POOL_SIZE}")
+    h0 = _facts.host_sample()
+    samples: list[dict[str, Any]] = [h0]
+
+    async def sampler() -> None:
+        while True:
+            await asyncio.sleep(10)
+            samples.append(_facts.host_sample())
+
+    task = asyncio.create_task(sampler())
+    t0 = time.perf_counter()
+    if not args.skip_a:
+        await phase_a(base, args.n, args.reps)
+    await phase_b(base, args.samples)
+    task.cancel()
+    samples.append(_facts.host_sample())
+    print(f"\nhost: {json.dumps(_facts.host_facts(*samples))}")
+    print(f"wall: {time.perf_counter() - t0:.0f}s")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
