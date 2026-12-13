@@ -213,7 +213,8 @@ An A/B between two commits runs both on one host, interleaved, and quotes the ta
 
 It runs the `four-arm` case on a clean clone of each commit in the order base, fix, base, fix,
 so a drifting host does not land on one side only. Each run is an ordinary ledger directory,
-`<date>-<sha>-ab1` and `-ab2`, copied into `benchmarks/results/`. With no harness arguments
+`<date>-<sha>-ab1` and `-ab2`, copied into `benchmarks/results/`. A failed run stops the A/B; its
+directory is copied to the temporary directory as `opc-ab-failed-<run>`, never into the ledger. With no harness arguments
 every arm runs, upstream with and without pipeline mode; arguments that narrow the arms narrow
 what the result can claim.
 

@@ -34,11 +34,15 @@ RECORD = "four_arm.py.json"
 TABLE = "_ab.md"
 
 #: One repetition's line: ``[<prefix> ]<workload> N=|K=<n> rep=<r> <arm>[:] <metrics>``.
-#: Aggregate lines (``SUMMARY``, ``CONC-MEDIAN``, ``LAG``) carry no ``rep=`` and are skipped.
+#: After ``<arm>:`` (op and ``split`` lines) the metrics are the rest of the line; without
+#: the colon the first metric is one word, which ends a two-word arm (``upstream pipeline``).
 _REP_LINE = re.compile(
     r"\s*(?P<prefix>(?:\S+ )?)(?P<workload>W-\S+)\s+(?P<size>[NK]=\d+)\s+rep=\d+\s+"
-    r"(?P<arm>[^=:]+?):?\s+(?P<metrics>[^\s=]+=.*)"
+    r"(?P<arm>[^=:]+?)(?::\s+|\s+(?=[^\s=]+=))(?P<metrics>.*)"
 )
+#: A line naming one repetition. Aggregates (``SUMMARY``, ``LAG``, ``CONC-MEDIAN``'s
+#: ``per rep=1.97, ...``) have none; one that ``_REP_LINE`` cannot read is an error.
+_HAS_REP = re.compile(r"(?<!\S)rep=\d+\s")
 _NUM = r"-?[\d,]+(?:\.\d+)?"
 #: ``name=value[unit]`` or ``name p50/p95=a/b[unit]``; a quoted or non-numeric value
 #: (``toast='pglz'``, ``roundtrip=ok(...)``) does not match.
@@ -55,6 +59,9 @@ def parse_reps(text: str) -> dict[Key, list[float]]:
     for line in text.splitlines():
         row = _REP_LINE.fullmatch(line)
         if not row:
+            if _HAS_REP.search(line):
+                msg = f"a repetition line the A/B table cannot read: {line!r}"
+                raise ValueError(msg)
             continue
         where = f"{row['prefix']}{row['workload']} {row['size']}"
         arm = row["arm"].strip()
@@ -194,15 +201,25 @@ def _run(tree: Path, tag: str, harness_args: list[str]) -> Path:
             sys.stdout.flush()
             if line.startswith("# ledger: "):
                 ledger = tree / line.removeprefix("# ledger: ").strip()
-    if proc.returncode != 0 or ledger is None:
-        msg = (
-            f"# bench-ab: {tag} in {tree} exited {proc.returncode}: the A/B stops here"
-        )
+    if ledger is None:
+        msg = f"# bench-ab: {tag} in {tree} exited {proc.returncode} before writing a ledger"
         raise SystemExit(msg)
-    dest = RESULTS / ledger.name
+    passed = proc.returncode == 0
+    # A failed run is kept outside benchmarks/results/, so it is never read as a result.
+    dest = (
+        RESULTS / ledger.name
+        if passed
+        else Path(tempfile.gettempdir()) / f"opc-ab-failed-{ledger.name}"
+    )
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(ledger, dest)
+    if not passed:
+        msg = (
+            f"# bench-ab: {tag} exited {proc.returncode}; its run is kept at {dest}; "
+            "the A/B stops here"
+        )
+        raise SystemExit(msg)
     return dest
 
 

@@ -137,3 +137,62 @@ def test_checkout_is_the_named_commit_and_clean(tmp_path: Path) -> None:
     facts = _facts.commit_facts(tmp_path / "tree")
     assert (facts["sha"], facts["dirty"]) == (first, False)
     assert (tmp_path / "tree" / "f.txt").read_text(encoding="utf-8") == "one"
+
+
+def test_parse_reads_split_lines() -> None:
+    # A real line from benchmarks/results/2026-12-13-66c50f9-ab1/four_arm.py.out.
+    line = (
+        "     split W-delta K=1 rep=0 ours: pool_wait p50/p95=0.02/0.06ms "
+        "statement p50/p95=1.52/4.67ms codec_queue p50/p95=0.00/1.52ms "
+        "codec_run p50/p95=0.00/0.35ms codec_resume p50/p95=0.00/0.35ms "
+        "other p50/p95=0.05/0.21ms"
+    )
+    metrics = {metric: xs for (_, _, metric), xs in _ab.parse_reps(line).items()}
+    assert metrics == {
+        "pool_wait p50 (ms)": [0.02],
+        "pool_wait p95 (ms)": [0.06],
+        "statement p50 (ms)": [1.52],
+        "statement p95 (ms)": [4.67],
+        "codec_queue p50 (ms)": [0.0],
+        "codec_queue p95 (ms)": [1.52],
+        "codec_run p50 (ms)": [0.0],
+        "codec_run p95 (ms)": [0.35],
+        "codec_resume p50 (ms)": [0.0],
+        "codec_resume p95 (ms)": [0.35],
+        "other p50 (ms)": [0.05],
+        "other p95 (ms)": [0.21],
+    }
+
+
+def test_an_unreadable_repetition_line_is_an_error() -> None:
+    with pytest.raises(ValueError, match="cannot read"):
+        _ab.parse_reps("W-delta  N=400   rep=0 ours")
+
+
+#: A runner that writes a ledger directory and then fails, as run_all.py does on a FAIL.
+_FAILING_RUNNER = """
+import pathlib, sys
+run = pathlib.Path("benchmarks/results/2026-01-01-abc1234-ab1")
+run.mkdir(parents=True)
+(run / "four_arm.py.out").write_text("Traceback ...")
+print("# ledger: benchmarks/results/2026-01-01-abc1234-ab1")
+sys.exit(1)
+"""
+
+
+def test_a_failed_run_is_kept_outside_the_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree, scratch, results = tmp_path / "tree", tmp_path / "tmp", tmp_path / "results"
+    (tree / "benchmarks").mkdir(parents=True)
+    (tree / "benchmarks" / "run_all.py").write_text(_FAILING_RUNNER, encoding="utf-8")
+    scratch.mkdir()
+    monkeypatch.setattr(_ab, "RESULTS", results)
+    monkeypatch.setattr(_ab.tempfile, "tempdir", str(scratch))
+
+    with pytest.raises(SystemExit, match="kept at"):
+        _ab._run(tree, "ab1", [])
+
+    kept = scratch / "opc-ab-failed-2026-01-01-abc1234-ab1" / "four_arm.py.out"
+    assert kept.read_text(encoding="utf-8") == "Traceback ..."
+    assert not results.exists()
