@@ -47,7 +47,8 @@ thread takes 1.96 ms (ours) and 1.34 ms (ours-core).
 
 ## Why the history statement is slow
 
-**Plan choice is not it.** After 100 turns the eight pool connections held our statement with 58
+**Before the fix, plan choice is not it** (after the fix the cached generic plan does matter; see
+"With and without planner statistics"). After 100 turns the eight pool connections held our statement with 58
 generic and 40 custom plans (five custom per connection, then generic). `EXPLAIN (ANALYZE)` at ten
 checkpoints along the thread: planning 0.72 ms, execution 4.86 ms (ours). On one built thread,
 the latest checkpoint's statement executed in 9.9 ms under `force_custom_plan` and 9.2 ms under
