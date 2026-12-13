@@ -167,6 +167,32 @@ after its plain and `DeltaChannel` arms, before ours on the mixed graph, when it
   what `alist` costs (`inferred`: it reads the same rows once). This is the proposal for feature 13
   in [thread-listing.md](thread-listing.md) §8.3.
 
+### Where benchmark 3's time goes — measured
+
+Ledger run `benchmarks/results/2026-12-13-18e81d7-core-b3/` (`core_set.py --benches 3`, clean,
+`contended: false`) took 11,110 s. That is 64 % of the 17,489 s of harness time in the twelve
+`18e81d7` runs of the release baseline. Its twelve whole-thread reads over 15,000 checkpoints,
+from the run's `.out`, took 8,455 s, seconds:
+
+| Thread | `alist` | `aget_state_history` |
+|---|---|---|
+| Plain, upstream | 614 | 668 |
+| Plain, ours | 513 | 519 |
+| `DeltaChannel`, upstream | 31 | 976 |
+| `DeltaChannel`, ours | 11 | 959 |
+| Mixed, upstream | 610 | 1,587 |
+| Mixed, ours | 520 | 1,446 |
+
+- **The reads are three quarters of the benchmark, and the client does most of their work.**
+  Upstream's `aget_state_history` on the mixed graph used 1,416 s of client CPU in its 1,587 s.
+  The other 2,655 s are the six 5,000-step write loops, their measurement points and setup.
+  The run's cells share one timestamp, so the split between the loops is not recorded.
+- **Benchmark 3 is split, not shrunk.** No acceptance bar
+  ([ADR-0005](../adr/0005-acceptance-bars.md)) is judged on it. But it is the only thread long
+  enough to show how history reads grow, so its sizes stay. Each of its six threads is its own
+  case (`core-b3-<graph>-<arm>`), and the release baseline runs each on its own workspace
+  (`benchmarks/README.md`, "The release baseline, fanned out").
+
 ## Regression check of the large-base fix on smaller profiles — measured
 
 The large-base fix replaced base-sized match tables with fixed 2^17 tables and passes the base as a prefix.

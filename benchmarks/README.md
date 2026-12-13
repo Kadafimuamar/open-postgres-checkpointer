@@ -32,6 +32,8 @@ Each case is one harness plus its arguments, declared once in `CASES` in `run_al
 | `quick` | `four_arm.py` | A 100-turn chat thread (2 repeats), also with a `Send` fan-out and an interrupt each turn, then 1 and 8 threads at once on one saver; the sync savers |
 | `four-arm` | `four_arm.py` | A 400-turn chat thread (3 repeats), also with a `Send` fan-out and an interrupt each turn, then 1, 8 and 32 threads at once; the sync savers |
 | `core` | `core_set.py` | Core-set 1–3: 1 and 10 MB appends; six ways a value changes; a 5,000-step thread with its disk growth curve and whole-history reads |
+| `core-b1`, `core-b2` | `core_set.py --benches 1` (or `2`) | Core-set 1 or 2 alone |
+| `core-b3-<graph>-<arm>` | `core_set.py --benches 3 --long-kinds <graph> --arms <arm>` | One thread of core-set 3: `plain` with `upstream` or `ours`, `delta` or `mixed` with `upstream-delta` or `ours-delta` |
 | `large` | `large_threads.py --warm` | 1, 3 and 10 MB agent/tool threads; 50 threads under a bounded base cache |
 | `history` | `core_set.py --benches 4` | Reads 0 to 2,000 checkpoints behind the head, at snapshots, at random and after a fork |
 | `fleet` | `core_set.py --benches 5` | 60 threads of 1–3 MB round-robin: one saver, two savers, alternating branches, a restart |
@@ -193,7 +195,7 @@ project dependency (`uv run --with pycryptodome …`), and is skipped without it
 | `_stats.py` | Quantiles, the median's interval and comparisons; refuses a latency cell with too few samples |
 | `_greenfield.py` | Shared machinery: arms, workloads, the synthetic conversation, the byte measurement |
 | `results/schema.json` | JSON Schema for every ledger record |
-| `_coder_run.py` | Starts a ledger run detached on a Coder workspace, with its manifest ([below](#detached-runs-on-coder)); declares and checks the [fanned-out baseline](#the-release-baseline-fanned-out) |
+| `_coder_run.py` | Starts a ledger run detached on a Coder workspace, with its manifest ([below](#detached-runs-on-coder)) |
 
 ## The benchmark rule
 
@@ -298,42 +300,26 @@ prebuilt image would save only the last 11.5 s.
 
 ### The release baseline, fanned out
 
-The release baseline is every case but `soak`, `smoke`, `quick` and `turn-profile`, with
-`core` split into one unit per benchmark and benchmark 3 into its six threads. Back to back,
-its runs at `18e81d7` took 17,489 s (the sum of their `duration_s`). Fanned out, each unit
-runs on its own workspace, all at one commit, so the baseline takes about as long as its
-longest unit. `BASELINE` in `_coder_run.py` declares the units, and
-`_coder_run.py baseline` lists them.
+The release baseline is `BASELINE` in `run_all.py`: one ledger run of each of its cases, each
+on its own workspace, all at one commit, so the baseline takes about as long as its longest
+case. Benchmark 3 runs as its six threads, which are most of the baseline's time
+([core-set-results.md](../docs/design/core-set-results.md#where-benchmark-3s-time-goes--measured)).
 
-1. **Start.** Create one workspace for each unit, and set each up as in step 1 above. Read
-   `/proc/sys/kernel/random/boot_id` on each: two workspaces with the same id share a node's
-   kernel, so they load the same host. Delete one of the two, and start that unit later. Then,
-   instead of `start`, run:
+1. **Start.** Create one workspace per case and set each up as in step 1 above. Two workspaces
+   with the same `/proc/sys/kernel/random/boot_id` share a node: delete one and start its case
+   later. On each, start its case under its own name as the tag:
 
-       uv run python ~/opc-bench/_coder_run.py baseline <unit>
+       uv run python ~/opc-bench/_coder_run.py start --case <case> --tag <case>
 
-   It runs `start` with the unit's case and arguments, and the unit's name as its `--tag`.
 2. **Collect** each run as in step 2 above.
-3. **Check.** Run this on the collected directories:
+3. **Check** the collected directories:
 
-       uv run python benchmarks/_coder_run.py check benchmarks/results/<date>-<sha>-*
+       uv run python benchmarks/run_all.py --check-baseline benchmarks/results/<date>-<sha>-*
 
-   It prints the verdict, `dirty`, `contended` and the IO and load peaks of each run, then the
-   fan-out's wall time (first harness start to last harness end, from the run records) beside
-   its longest run. It exits 1 when a unit is missing or is there twice, when the runs are of
-   more than one commit, or when a run failed, is dirty or is contended (`contended` `null`
-   included). Re-run each run it names on a new workspace, and check again. A node's load
-   includes other tenants' pods: an idle workspace's node read a load of 9.9 on 16 cores
-   (seen 2026-12-13).
-
-Benchmark 3 is the reason for the split. At `18e81d7` it took 11,110 s of the 17,489 s.
-Of that, 8,455 s were its twelve whole-thread reads (`alist` and `aget_state_history` over
-15,000 checkpoints, on each graph and saver), from its `.out`. They are busy in the
-client: the `aget_state_history` read of upstream on the mixed graph took 1,587 s, with
-1,416 s of client CPU. Their cost grows with about the square of the thread
-([core-set-results.md](../docs/design/core-set-results.md#aget_state_history-per-page--measured)).
-Fewer steps would make the reads cheaper. But benchmark 3 is the only thread long enough to
-show this growth, so the split keeps its sizes.
+   It prints each run's provenance and length, then the wall time beside the longest run. It
+   exits 1 when a case has no run or two, the runs are of more than one commit, or a run
+   failed, is dirty or is contended (`contended` `null` included). Re-run each run it names on
+   a new workspace, then check again.
 
 ### Acceptance bars
 

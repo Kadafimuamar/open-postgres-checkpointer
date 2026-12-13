@@ -29,10 +29,11 @@ values of each channel are patches, saver-compressed full copies or the serde's 
 3. Long thread: ``--long-steps`` steps of one ~300 B message, measured every
    ``--long-every`` steps (the growth curve), on ``plain``, ``delta`` and ``mixed`` (a
    ``DeltaChannel`` ``messages`` beside a plain ``notes`` channel that receives the same
-   messages), each its own thread (``--long-kinds`` picks them). At the end, the whole thread through ``alist`` and through
-   ``aget_state_history``, paged by ``HISTORY_PAGE``: upstream's ``alist`` fetches every
-   matching row at once (``fetchall`` in ``aio.py`` of ``langgraph-checkpoint-postgres``
-   3.2.0), and an unpaged list of a long plain thread holds every checkpoint's value.
+   messages), each its own thread (``--long-kinds`` picks them). At the end, the whole
+   thread through ``alist`` and through ``aget_state_history``, paged by ``HISTORY_PAGE``:
+   upstream's ``alist`` fetches every matching row at once (``fetchall`` in ``aio.py`` of
+   ``langgraph-checkpoint-postgres`` 3.2.0), and an unpaged list of a long plain thread
+   holds every checkpoint's value.
    Each whole-thread read records its time per page (p50/p95), client CPU and VmHWM growth.
 4. Deep history: ``--deep-steps`` steps of one ~300 B message (three checkpoints a step),
    built as in 3 on ``plain``, ``delta`` (a snapshot every 100 updates, the default) and
