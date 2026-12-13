@@ -233,20 +233,12 @@ def _messages(tup: Any) -> bytes:
 
 async def sample(i: int, t0: float, saver: Any, uri: str, run: Run) -> dict[str, Any]:
     """One time-series point; its windows (puts, turns) start empty again after it."""
-    puts, saver.puts, saver.write_calls, saver.history_calls = saver.put_ms, [], [], []
-    turn_ms, run.turn_ms = run.turn_ms, []
     get_ms: list[float] = []
     for tid in run.live:
         g0 = time.perf_counter()
         await saver.aget_tuple(gf.thread_config(tid))
         get_ms.append((time.perf_counter() - g0) * 1e3)
-    point: dict[str, Any] = {
-        "i": i,
-        "t_s": round(time.monotonic() - t0, 1),
-        "turns": run.turns,
-        "resumes": run.resumes,
-        "threads_done": len(run.done),
-    }
+    point: dict[str, Any] = {"i": i}
     if run.done:
         # Finished before the read: a thread finishing during it was read mid-turn.
         finished = run.done[-5:]
@@ -272,19 +264,31 @@ async def sample(i: int, t0: float, saver: Any, uri: str, run: Run) -> dict[str,
             ext.aget_channel_values(saver, last, ["messages"]),
         )
         await _timed(run, point, "aget_channel_history", _history(saver, last))
+        del latest, base
         if i % EXPORT_EVERY == 0:
+            tid = run.done[-1]
             export = await _timed(
-                run, point, "aexport_thread", ext.aexport_thread(saver, run.done[-1])
+                run, point, "aexport_thread", ext.aexport_thread(saver, tid)
             )
             data = await _timed(
                 run, point, "to_bytes", asyncio.to_thread(export.to_bytes)
             )
             run.export_bytes.append(len(data))
-            point |= {"export_thread": run.done[-1], "export_bytes": len(data)}
+            point |= {"export_thread": tid, "export_bytes": len(data)}
+            # Freed before RSS is read: a sample measures what the run keeps, not the bundle.
+            del export, data
     async with await AsyncConnection.connect(uri) as conn:
         cur = await conn.execute("SELECT pg_database_size(current_database())")
         db_bytes = (await cur.fetchone() or (0,))[0]
+    # Counters, windows, memory and stats in one snapshot, after the ext reads, so a
+    # slow export cannot skew one half of a per-minute rate.
+    puts, saver.puts, saver.write_calls, saver.history_calls = saver.put_ms, [], [], []
+    turn_ms, run.turn_ms = run.turn_ms, []
     point |= {
+        "t_s": round(time.monotonic() - t0, 1),
+        "turns": run.turns,
+        "resumes": run.resumes,
+        "threads_done": len(run.done),
         "turn_ms": gf.p50_p95(turn_ms),
         "turns_in_window": len(turn_ms),
         "put_ms": gf.p50_p95(puts),
