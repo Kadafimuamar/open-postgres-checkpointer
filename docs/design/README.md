@@ -16,6 +16,7 @@ decision records in [Decisions](../adr/README.md).
 | [Cold-pool `put` planning cost](put-planning-cold-pools.md) | Why a fresh pool pays Postgres planning time on `DeltaChannel` puts |
 | [Concurrent `put` profile](concurrent-put-profile.md) | Where time is spent under 8-thread concurrency on one event loop |
 | [Optimization backlog](optimization-backlog.md) | Flagged performance/allocation candidates, items to confirm, and ruled-out ideas |
+| [`DeltaChannel` turn profile at K=1](delta-history-turn-profile.md) | Where a `DeltaChannel` chat turn's time goes per saver call, the delta walk's hashed seed probe and its fix, and pending-write compression on that graph |
 | [Soak under an agent workload](soak-2026-12-13.md) | Three hours of a tool-calling agent graph: memory, `stats()`, growth, `ext` reads, `opc-calibrate`, and the parked items it triggers |
 
 ## Labels on numbers

@@ -1,0 +1,164 @@
+server: PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit | default_toast_compression=pglz
+pool size: 8 connections on every arm
+
+## One W-delta thread (K=1), 100 turns, 3 repetitions
+TURN upstream rep=0: turns=100 turns/s=93.2 wall/turn mean=10.73ms client cpu/turn mean=7.32ms off-cpu/turn mean=3.41ms
+     aget_tuple                  attributed/turn mean=  0.91ms calls/turn=1.00 ms/call mean=0.91 p50/p95=0.75/2.39ms
+     aget_delta_channel_history  attributed/turn mean=  3.27ms calls/turn=0.98 ms/call mean=3.33 p50/p95=3.12/6.46ms
+     aput                        attributed/turn mean=  3.05ms calls/turn=3.00 ms/call mean=1.45 p50/p95=1.24/2.83ms
+     aput_writes                 attributed/turn mean=  2.35ms calls/turn=2.00 ms/call mean=2.48 p50/p95=2.22/3.56ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.15ms
+     history statement ms mean=2.07 p50/p95=1.89/3.98ms
+     history plans: prepared names=2 generic_plans=88 custom_plans=10
+     EXPLAIN upstream stage-1 page planning ms mean=0.10 min/max=0.07/0.25
+     EXPLAIN upstream stage-1 page execution ms mean=0.46 min/max=0.07/0.89
+TURN ours rep=0: turns=100 turns/s=39.8 wall/turn mean=25.13ms client cpu/turn mean=11.66ms off-cpu/turn mean=13.46ms
+     aget_tuple                  attributed/turn mean=  2.51ms calls/turn=1.00 ms/call mean=2.51 p50/p95=2.01/4.79ms
+     aget_delta_channel_history  attributed/turn mean= 12.14ms calls/turn=0.98 ms/call mean=12.39 p50/p95=11.28/24.90ms
+     aput                        attributed/turn mean=  5.44ms calls/turn=3.00 ms/call mean=2.66 p50/p95=2.03/5.91ms
+     aput_writes                 attributed/turn mean=  3.43ms calls/turn=2.00 ms/call mean=3.92 p50/p95=2.92/8.21ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.60ms
+     history statement ms mean=10.13 p50/p95=9.20/22.26ms codec_run mean=1.99 p50/p95=1.77/4.20ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.13 min/max=0.10/0.23
+     EXPLAIN upstream stage-1 page execution ms mean=0.57 min/max=0.07/1.79
+     EXPLAIN ours history planning ms mean=0.63 min/max=0.49/1.20
+     EXPLAIN ours history execution ms mean=4.89 min/max=0.35/11.39
+TURN ours-core rep=0: turns=100 turns/s=50.3 wall/turn mean=19.87ms client cpu/turn mean=9.42ms off-cpu/turn mean=10.45ms
+     aget_tuple                  attributed/turn mean=  1.65ms calls/turn=1.00 ms/call mean=1.65 p50/p95=1.27/4.23ms
+     aget_delta_channel_history  attributed/turn mean=  9.28ms calls/turn=0.98 ms/call mean=9.47 p50/p95=7.75/19.94ms
+     aput                        attributed/turn mean=  4.81ms calls/turn=3.00 ms/call mean=2.25 p50/p95=1.69/5.35ms
+     aput_writes                 attributed/turn mean=  2.56ms calls/turn=2.00 ms/call mean=2.91 p50/p95=2.41/6.05ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.56ms
+     history statement ms mean=7.90 p50/p95=6.72/17.51ms codec_run mean=1.32 p50/p95=1.15/3.69ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.15 min/max=0.10/0.32
+     EXPLAIN upstream stage-1 page execution ms mean=0.49 min/max=0.10/0.93
+     EXPLAIN ours history planning ms mean=0.71 min/max=0.50/1.92
+     EXPLAIN ours history execution ms mean=4.93 min/max=0.53/9.30
+TURN ours plain-writes rep=0: turns=100 turns/s=36.3 wall/turn mean=27.55ms client cpu/turn mean=11.82ms off-cpu/turn mean=15.73ms
+     aget_tuple                  attributed/turn mean=  2.98ms calls/turn=1.00 ms/call mean=2.98 p50/p95=2.01/7.68ms
+     aget_delta_channel_history  attributed/turn mean= 13.64ms calls/turn=0.98 ms/call mean=13.92 p50/p95=10.68/45.49ms
+     aput                        attributed/turn mean=  5.89ms calls/turn=3.00 ms/call mean=2.79 p50/p95=2.05/7.23ms
+     aput_writes                 attributed/turn mean=  3.12ms calls/turn=2.00 ms/call mean=3.63 p50/p95=2.80/8.22ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.91ms
+     history statement ms mean=11.65 p50/p95=9.23/40.98ms codec_run mean=1.93 p50/p95=1.25/5.64ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.16 min/max=0.10/0.50
+     EXPLAIN upstream stage-1 page execution ms mean=0.47 min/max=0.16/0.89
+     EXPLAIN ours history planning ms mean=0.66 min/max=0.49/1.85
+     EXPLAIN ours history execution ms mean=4.75 min/max=0.52/9.49
+TURN ours rep=1: turns=100 turns/s=43.5 wall/turn mean=22.98ms client cpu/turn mean=10.34ms off-cpu/turn mean=12.64ms
+     aget_tuple                  attributed/turn mean=  2.21ms calls/turn=1.00 ms/call mean=2.21 p50/p95=1.82/4.26ms
+     aget_delta_channel_history  attributed/turn mean= 11.35ms calls/turn=0.98 ms/call mean=11.58 p50/p95=9.08/24.16ms
+     aput                        attributed/turn mean=  5.04ms calls/turn=3.00 ms/call mean=2.41 p50/p95=1.72/6.50ms
+     aput_writes                 attributed/turn mean=  2.88ms calls/turn=2.00 ms/call mean=3.26 p50/p95=2.75/6.35ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.51ms
+     history statement ms mean=9.49 p50/p95=7.52/20.62ms codec_run mean=1.83 p50/p95=1.75/3.41ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.18 min/max=0.11/0.48
+     EXPLAIN upstream stage-1 page execution ms mean=0.63 min/max=0.11/1.22
+     EXPLAIN ours history planning ms mean=0.81 min/max=0.50/1.93
+     EXPLAIN ours history execution ms mean=5.05 min/max=0.46/9.78
+TURN ours-core rep=1: turns=100 turns/s=41.5 wall/turn mean=24.08ms client cpu/turn mean=11.14ms off-cpu/turn mean=12.94ms
+     aget_tuple                  attributed/turn mean=  2.08ms calls/turn=1.00 ms/call mean=2.08 p50/p95=1.63/5.35ms
+     aget_delta_channel_history  attributed/turn mean= 11.68ms calls/turn=0.98 ms/call mean=11.92 p50/p95=11.51/27.54ms
+     aput                        attributed/turn mean=  5.59ms calls/turn=3.00 ms/call mean=2.65 p50/p95=1.93/7.00ms
+     aput_writes                 attributed/turn mean=  2.92ms calls/turn=2.00 ms/call mean=3.36 p50/p95=2.58/9.38ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.81ms
+     history statement ms mean=10.19 p50/p95=9.83/23.56ms codec_run mean=1.42 p50/p95=1.14/3.39ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.23 min/max=0.10/0.69
+     EXPLAIN upstream stage-1 page execution ms mean=0.58 min/max=0.18/0.98
+     EXPLAIN ours history planning ms mean=1.01 min/max=0.48/3.21
+     EXPLAIN ours history execution ms mean=6.33 min/max=1.00/9.80
+TURN ours plain-writes rep=1: turns=100 turns/s=47.6 wall/turn mean=21.01ms client cpu/turn mean=9.54ms off-cpu/turn mean=11.47ms
+     aget_tuple                  attributed/turn mean=  2.22ms calls/turn=1.00 ms/call mean=2.22 p50/p95=1.87/4.25ms
+     aget_delta_channel_history  attributed/turn mean=  9.81ms calls/turn=0.98 ms/call mean=10.01 p50/p95=8.28/21.88ms
+     aput                        attributed/turn mean=  4.73ms calls/turn=3.00 ms/call mean=2.26 p50/p95=1.75/5.25ms
+     aput_writes                 attributed/turn mean=  2.65ms calls/turn=2.00 ms/call mean=3.05 p50/p95=2.67/6.32ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.61ms
+     history statement ms mean=8.51 p50/p95=6.49/20.05ms codec_run mean=1.25 p50/p95=1.17/2.85ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.18 min/max=0.10/0.38
+     EXPLAIN upstream stage-1 page execution ms mean=0.65 min/max=0.13/1.43
+     EXPLAIN ours history planning ms mean=0.85 min/max=0.49/2.60
+     EXPLAIN ours history execution ms mean=6.60 min/max=0.80/17.85
+TURN upstream rep=1: turns=100 turns/s=99.3 wall/turn mean=10.07ms client cpu/turn mean=7.12ms off-cpu/turn mean=2.94ms
+     aget_tuple                  attributed/turn mean=  0.86ms calls/turn=1.00 ms/call mean=0.86 p50/p95=0.70/1.81ms
+     aget_delta_channel_history  attributed/turn mean=  3.18ms calls/turn=0.98 ms/call mean=3.24 p50/p95=2.74/6.09ms
+     aput                        attributed/turn mean=  2.75ms calls/turn=3.00 ms/call mean=1.31 p50/p95=1.08/2.53ms
+     aput_writes                 attributed/turn mean=  2.12ms calls/turn=2.00 ms/call mean=2.23 p50/p95=1.99/3.72ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.16ms
+     history statement ms mean=1.97 p50/p95=1.67/3.89ms
+     history plans: prepared names=2 generic_plans=88 custom_plans=10
+     EXPLAIN upstream stage-1 page planning ms mean=0.11 min/max=0.08/0.22
+     EXPLAIN upstream stage-1 page execution ms mean=0.49 min/max=0.07/0.86
+TURN ours-core rep=2: turns=100 turns/s=47.1 wall/turn mean=21.25ms client cpu/turn mean=10.02ms off-cpu/turn mean=11.22ms
+     aget_tuple                  attributed/turn mean=  1.81ms calls/turn=1.00 ms/call mean=1.81 p50/p95=1.22/4.47ms
+     aget_delta_channel_history  attributed/turn mean=  9.99ms calls/turn=0.98 ms/call mean=10.20 p50/p95=8.79/22.57ms
+     aput                        attributed/turn mean=  5.19ms calls/turn=3.00 ms/call mean=2.44 p50/p95=1.69/5.69ms
+     aput_writes                 attributed/turn mean=  2.70ms calls/turn=2.00 ms/call mean=3.07 p50/p95=2.22/7.55ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.55ms
+     history statement ms mean=8.66 p50/p95=7.47/19.47ms codec_run mean=1.28 p50/p95=1.14/2.74ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.31 min/max=0.10/1.14
+     EXPLAIN upstream stage-1 page execution ms mean=0.66 min/max=0.16/1.79
+     EXPLAIN ours history planning ms mean=0.87 min/max=0.48/2.32
+     EXPLAIN ours history execution ms mean=6.37 min/max=0.65/14.28
+TURN ours plain-writes rep=2: turns=100 turns/s=48.9 wall/turn mean=20.45ms client cpu/turn mean=9.24ms off-cpu/turn mean=11.21ms
+     aget_tuple                  attributed/turn mean=  2.25ms calls/turn=1.00 ms/call mean=2.25 p50/p95=1.82/4.05ms
+     aget_delta_channel_history  attributed/turn mean=  9.42ms calls/turn=0.98 ms/call mean=9.61 p50/p95=8.33/20.38ms
+     aput                        attributed/turn mean=  4.74ms calls/turn=3.00 ms/call mean=2.30 p50/p95=1.69/5.35ms
+     aput_writes                 attributed/turn mean=  2.63ms calls/turn=2.00 ms/call mean=3.05 p50/p95=2.60/5.98ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.40ms
+     history statement ms mean=8.08 p50/p95=7.05/18.74ms codec_run mean=1.29 p50/p95=1.17/2.89ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.16 min/max=0.11/0.41
+     EXPLAIN upstream stage-1 page execution ms mean=0.54 min/max=0.10/1.47
+     EXPLAIN ours history planning ms mean=0.73 min/max=0.49/1.93
+     EXPLAIN ours history execution ms mean=5.19 min/max=0.47/12.62
+TURN upstream rep=2: turns=100 turns/s=63.2 wall/turn mean=15.81ms client cpu/turn mean=11.23ms off-cpu/turn mean=4.59ms
+     aget_tuple                  attributed/turn mean=  1.24ms calls/turn=1.00 ms/call mean=1.24 p50/p95=0.79/3.54ms
+     aget_delta_channel_history  attributed/turn mean=  4.73ms calls/turn=0.98 ms/call mean=4.82 p50/p95=3.51/11.25ms
+     aput                        attributed/turn mean=  4.61ms calls/turn=3.00 ms/call mean=2.21 p50/p95=1.61/7.04ms
+     aput_writes                 attributed/turn mean=  3.59ms calls/turn=2.00 ms/call mean=3.76 p50/p95=2.54/12.15ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.65ms
+     history statement ms mean=2.93 p50/p95=2.05/6.77ms
+     history plans: prepared names=2 generic_plans=88 custom_plans=10
+     EXPLAIN upstream stage-1 page planning ms mean=0.13 min/max=0.08/0.42
+     EXPLAIN upstream stage-1 page execution ms mean=0.49 min/max=0.13/0.87
+TURN ours rep=2: turns=100 turns/s=40.8 wall/turn mean=24.49ms client cpu/turn mean=11.19ms off-cpu/turn mean=13.31ms
+     aget_tuple                  attributed/turn mean=  2.39ms calls/turn=1.00 ms/call mean=2.39 p50/p95=1.89/5.03ms
+     aget_delta_channel_history  attributed/turn mean= 12.56ms calls/turn=0.98 ms/call mean=12.81 p50/p95=11.01/31.93ms
+     aput                        attributed/turn mean=  5.00ms calls/turn=3.00 ms/call mean=2.40 p50/p95=1.70/5.95ms
+     aput_writes                 attributed/turn mean=  2.92ms calls/turn=2.00 ms/call mean=3.33 p50/p95=2.59/7.37ms
+     alist                       attributed/turn mean=  0.00ms calls/turn=0.00 ms/call mean=nan p50/p95=n/a
+     no saver call               attributed/turn mean=  1.62ms
+     history statement ms mean=10.47 p50/p95=8.93/24.99ms codec_run mean=2.06 p50/p95=1.74/3.98ms
+     history plans: prepared names=8 generic_plans=58 custom_plans=40
+     EXPLAIN upstream stage-1 page planning ms mean=0.14 min/max=0.10/0.43
+     EXPLAIN upstream stage-1 page execution ms mean=0.48 min/max=0.13/0.89
+     EXPLAIN ours history planning ms mean=0.73 min/max=0.48/2.67
+     EXPLAIN ours history execution ms mean=4.64 min/max=0.62/9.18
+
+## Disk — one W-delta thread of N=400 turns, bytes after VACUUM
+W-delta  N=400   rep=0 upstream  total=    3,563,520 blobs=    1,163,264 writes=    933,888 ckpts= 1,409,024 payload=    2,371,532 toast='pglz' seed=    8.1s puts=1200 put_mean=1.56ms put_p50/p95(last50)=1.30/2.51ms get_p50/p95=9.31/12.16ms state_p50/p95=9.33/13.99ms blob_types={'msgpack': 408}
+DISK upstream           above-empty=3,432,448 checkpoint_writes=933,888 above-empty/upstream=1.000 (ADR-0005 bar 1.05)
+W-delta  N=400   rep=0 ours      total=    3,522,560 blobs=      851,968 writes=    802,816 ckpts= 1,597,440 payload=    1,879,167 toast='(none: stored inline, uncompressed)' seed=   11.1s puts=1200 put_mean=2.28ms put_p50/p95(last50)=1.23/4.08ms get_p50/p95=7.14/10.81ms state_p50/p95=8.26/12.37ms blob_types={'opc:zstd:msgpack': 406, 'opc:zstd-patch:msgpack': 2}
+DISK ours               above-empty=3,276,800 checkpoint_writes=802,816 above-empty/upstream=0.955 (ADR-0005 bar 1.05)
+W-delta  N=400   rep=0 ours plain-writes total=    3,620,864 blobs=      835,584 writes=    942,080 ckpts= 1,572,864 payload=    2,021,113 toast='(none: stored inline, uncompressed)' seed=   14.9s puts=1200 put_mean=2.26ms put_p50/p95(last50)=1.37/4.10ms get_p50/p95=6.65/8.92ms state_p50/p95=7.13/9.55ms blob_types={'opc:zstd:msgpack': 406, 'opc:zstd-patch:msgpack': 2}
+DISK ours plain-writes  above-empty=3,375,104 checkpoint_writes=942,080 above-empty/upstream=0.983 (ADR-0005 bar 1.05)
+
+wall: 65s
