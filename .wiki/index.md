@@ -33,6 +33,7 @@ okf_version: "0.3"
 * [Upstream AsyncPostgresSaver alist holds its lock while yielding](./upstream-alist-holds-lock-while-yielding.md) - Hang in tests on upstream AsyncPostgresSaver: awaiting aget_delta_channel_history inside an async for over its alist deadlocks; collect alist results into a list first.
 * [Upstream-drift job upgrades only upstream packages](./upstream-drift-upgrade-scope.md) - upstream-drift workflow shows UPSTREAM DRIFT on an install failure: upgrade with uv -P only langgraph, checkpoint and the psycopg pair, since a blanket --upgrade broke the psycopg import.
 * [uv lock downgrades uv.lock revision when the container uv is older](./uv-lock-revision-downgrade-old-uv.md) - uv lock in the dev container rewrites uv.lock revision 5 to 3 and churns resolution markers when the container uv is older than the lock's writer; pin uv at or above it everywhere.
+* [with_allowlist clone drops saver attributes set on the saver](./with-allowlist-clone-drops-saver-attributes.md) - with_allowlist clone of a LangGraph saver: a count kept as a plain attribute loses updates made on the clone; keep it in a holder shared by reference, like _CodecState.
 
 # Decision
 
