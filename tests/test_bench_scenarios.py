@@ -91,6 +91,7 @@ async def test_list_index_concurrent_bar_is_judged_on_the_median_of_repetition_p
         ["--small-bytes", "200,12"],
         ["--benches", "10"],
         ["--modes", "bogus"],
+        ["--long-kinds", "plain,bogus"],
     ],
     ids=[
         "no-cache-reads-as-default",
@@ -98,6 +99,7 @@ async def test_list_index_concurrent_bar_is_judged_on_the_median_of_repetition_p
         "value-below-overhead",
         "unknown-bench-runs-nothing",
         "unknown-mode-fails-late",
+        "unknown-long-kind-runs-nothing",
     ],
 )
 def test_core_set_refuses_a_size_it_cannot_run(
@@ -142,3 +144,25 @@ def test_core_set_measures_the_empty_schema_of_selected_arms_only(
     asyncio.run(core_set.run(args))
 
     assert measured == ["ours"]
+
+
+def test_core_set_long_kinds_runs_only_those_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Benchmark 3 splits into one process per graph and arm, so a fan-out can run each alone."""
+    ran: list[tuple[str, str]] = []
+
+    async def thread(_uri: str, wl: str, name: str, *_args: Any, **_kw: Any) -> None:
+        ran.append((wl, name))
+
+    async def drop_db(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(core_set, "_SELECTED", frozenset({"upstream-delta"}))
+    monkeypatch.setattr(core_set, "thread", thread)
+    monkeypatch.setattr(gf, "drop_db", drop_db)
+    asyncio.run(
+        core_set.long_thread("postgresql://x", 2, 1, ["mixed"], {"upstream": 0})
+    )
+
+    assert ran == [("b3-mixed", "upstream")]

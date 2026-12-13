@@ -32,6 +32,8 @@ Each case is one harness plus its arguments, declared once in `CASES` in `run_al
 | `quick` | `four_arm.py` | A 100-turn chat thread (2 repeats), also with a `Send` fan-out and an interrupt each turn, then 1 and 8 threads at once on one saver; the sync savers |
 | `four-arm` | `four_arm.py` | A 400-turn chat thread (3 repeats), also with a `Send` fan-out and an interrupt each turn, then 1, 8 and 32 threads at once; the sync savers |
 | `core` | `core_set.py` | Core-set 1–3: 1 and 10 MB appends; six ways a value changes; a 5,000-step thread with its disk growth curve and whole-history reads |
+| `core-b1`, `core-b2` | `core_set.py --benches 1` (or `2`) | Core-set 1 or 2 alone |
+| `core-b3-<graph>` | `core_set.py --benches 3 --long-kinds <graph>` | Core-set 3 on one graph, `plain`, `delta` or `mixed`, with both its savers |
 | `large` | `large_threads.py --warm` | 1, 3 and 10 MB agent/tool threads; 50 threads under a bounded base cache |
 | `history` | `core_set.py --benches 4` | Reads 0 to 2,000 checkpoints behind the head, at snapshots, at random and after a fork |
 | `fleet` | `core_set.py --benches 5` | 60 threads of 1–3 MB round-robin: one saver, two savers, alternating branches, a restart |
@@ -54,7 +56,7 @@ later value of a flag wins. Every harness lists its flags with `--help`, for exa
 |---|---|
 | `four_arm.py` | `--ns` turns per thread, `--reps`, `--ks` threads at once, `--conc-steps` |
 | `large_threads.py` | `--sizes` MB per thread, `--k` threads in the memory bound |
-| `core_set.py` | `--benches`, and per benchmark: `--big-mb`, `--big-steps`, `--change-steps`, `--long-steps`, `--long-every`, `--deep-steps`, `--fleet-threads`, `--fleet-mb`, `--mice`, `--elephant-mb`, `--burst`, `--sup-steps`, `--fanout`, `--retain-steps`, `--small-steps`, `--small-bytes`, `--cache-mb` |
+| `core_set.py` | `--benches`, and per benchmark: `--big-mb`, `--big-steps`, `--change-steps`, `--long-steps`, `--long-every`, `--long-kinds`, `--deep-steps`, `--fleet-threads`, `--fleet-mb`, `--mice`, `--elephant-mb`, `--burst`, `--sup-steps`, `--fanout`, `--retain-steps`, `--small-steps`, `--small-bytes`, `--cache-mb` |
 | `list_index.py` | `--ns`, `--reps`, `--ks`, `--conc-steps`, `--fanout`, `--list-threads`, `--list-per-thread`, `--list-hot` |
 | `soak.py` | `--minutes`, `--threads` threads at once, `--sample-s` |
 | `turn_profile.py` | `--steps` turns per thread, `--reps`, `--disk-n` turns of the disk thread |
@@ -295,6 +297,36 @@ A workspace holds one run: `start` refuses when a manifest is already there. Set
 workspace takes about 18 s: the workspace is ready, with the repo cloned, 6.5 s after it is
 created; then `uv sync` takes 7.3 s and the `postgres:16` pull 4.2 s (seen 2026-12-13). A
 prebuilt image would save only the last 11.5 s.
+
+### The release baseline, fanned out
+
+The release baseline is `BASELINE` in `run_all.py`: one ledger run of each of its cases, each
+on its own workspace, all at one commit, so the baseline takes about as long as its longest
+case. Benchmark 3, most of the baseline's time
+([core-set-results.md](../docs/design/core-set-results.md#where-benchmark-3s-time-goes--measured)),
+runs as one case per graph, each with both savers, so the two savers it compares share a host.
+
+1. **Start.** Create one workspace per case and set each up as in step 1 above. Two workspaces
+   with the same `/proc/sys/kernel/random/boot_id` share a node: delete one and start its case
+   later. On each, start its case under its own name as the tag:
+
+       uv run python ~/opc-bench/_coder_run.py start --case <case> --tag <case>
+
+2. **Collect** each run as in step 2 above.
+3. **Check** the collected directories:
+
+       uv run python benchmarks/run_all.py --check-baseline benchmarks/results/*-<sha>-*
+
+   It prints each run's provenance and length, then the wall time beside the longest run. A
+   directory that is not a run of a baseline case, or that ran other than its case's own
+   command (arguments after `--` included), is listed as ignored and does not count. Of several
+   runs of a case it judges the latest quotable one, so a re-run on a later day replaces a
+   contended first run, and an extra run (a full-argument A/B, say) cannot fail the check. A
+   later quotable extra run is judged in place of the case's own run and counts in the wall
+   time, so leave such runs out of the directories you pass.
+   It exits 1 when a case has no run that counts, the runs are of more than one commit, or a
+   case's judged run failed, is dirty or is contended (`contended` `null` included). Re-run each run it names on
+   a new workspace, then check again.
 
 ### Acceptance bars
 

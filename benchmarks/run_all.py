@@ -42,6 +42,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
@@ -52,7 +53,7 @@ import _server
 import _stats
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     import psycopg
 
@@ -99,6 +100,23 @@ CASES: dict[str, Case] = {
         24 * _HOUR,
         "1 and 10 MB appends, six ways a value changes, a 5,000-step thread",
     ),
+    **{
+        f"core-b{bench}": Case("core_set.py", ("--benches", bench), 6 * _HOUR, about)
+        for bench, about in (
+            ("1", "core benchmark 1 alone: 1 and 10 MB appends"),
+            ("2", "core benchmark 2 alone: six ways a value changes"),
+        )
+    },
+    **{
+        # One graph per case, both savers on one host: their comparison shares the host.
+        f"core-b3-{kind}": Case(
+            "core_set.py",
+            ("--benches", "3", "--long-kinds", kind),
+            6 * _HOUR,
+            f"core benchmark 3 on one graph: 5,000 steps on the {kind} graph, both savers",
+        )
+        for kind in ("plain", "delta", "mixed")
+    },
     "large": Case(
         "large_threads.py",
         ("--warm",),
@@ -162,6 +180,12 @@ CASES: dict[str, Case] = {
         " plans and EXPLAIN; disk with pending writes compressed and plain",
     ),
 }
+
+#: The release baseline, one ledger run per Coder workspace at one commit (README "The
+#: release baseline, fanned out"): every case but these, so ``core`` runs as its parts.
+BASELINE = tuple(
+    c for c in CASES if c not in {"smoke", "quick", "soak", "turn-profile", "core"}
+)
 
 #: ``just bench [all|<harness>]`` without ``--timeout``, for a harness no case names.
 #: A harness some case names gets that case's timeout instead (:func:`harness_timeout`).
@@ -364,6 +388,14 @@ def validate_record(record: dict[str, Any], schema: dict[str, Any]) -> None:
     _validate(record, schema, schema, "")
 
 
+def _is_record(path: Path) -> bool:
+    return not (
+        path.name == "schema.json"
+        or path.name.startswith("_")
+        or path.name.endswith(".context.json")
+    )
+
+
 def validate_ledger(root: Path) -> int:
     """Validate every committed run record under *root*.  Returns a process exit code."""
     schema = load_schema()
@@ -374,11 +406,7 @@ def validate_ledger(root: Path) -> int:
     # not records, and `*.cells.jsonl` is gitignored raw data, validated as it is
     # written (_validate_cells): a local one must not fail the committed-ledger check.
     for path in sorted(root.rglob("*.json")):
-        if (
-            path.name == "schema.json"
-            or path.name.startswith("_")
-            or path.name.endswith(".context.json")
-        ):
+        if not _is_record(path):
             continue
         where = str(path.relative_to(root.parent))
         text = path.read_text(encoding="utf-8")
@@ -402,6 +430,96 @@ def validate_ledger(root: Path) -> int:
         f"# ledger: {checked} record(s) checked against {SCHEMA_PATH.name}, "
         f"{len(problems)} violation(s)\n"
     )
+    return 1 if problems else 0
+
+
+def provenance(record: Mapping[str, Any]) -> str:
+    """A run record's commit, verdict, ``dirty``, ``contended``, IO peak and command."""
+    host = record["host"]
+    return (
+        f"{record['commit']['short_sha']}, {record['verdict']}, "
+        f"dirty={record['commit']['dirty']}, contended={host['contended']}, "
+        f"io full peak={host.get('io_full_peak')}, `{record['cmd']}`"
+    )
+
+
+def _quotable(record: dict[str, Any]) -> bool:
+    return (
+        record["verdict"] == "PASS"
+        and not record["commit"]["dirty"]
+        and record["host"]["contended"] is False
+    )
+
+
+def check_baseline(dirs: list[Path]) -> int:
+    """Judge a fanned-out :data:`BASELINE`: one passing, clean, uncontended run of each case,
+    all at one commit; print each run, then the wall time beside the longest run.
+
+    A run counts when its ``_env.json`` ``selection`` names a baseline case and its record's
+    command is that case's, with no arguments added; any other directory (a narrowed A/B, a run with
+    arguments added) is listed as ignored. Of several runs of a case, the latest quotable one is
+    judged (the latest of all when none is), so an extra run at the commit, such as a contended
+    A/B with the four-arm case's own command, cannot displace a good one. A run record has no start time, so a run's start
+    is derived as its ``ts`` (the end) minus its ``duration_s``.
+    """
+    problems: list[str] = []
+    found: dict[str, list[tuple[Path, dict[str, Any]]]] = {}
+    for d in dirs:
+        env = d / "_env.json"
+        selection = (
+            json.loads(env.read_text(encoding="utf-8"))["selection"]
+            if env.is_file()
+            else ""
+        )
+        case = selection.removeprefix("case ") if selection.startswith("case ") else ""
+        records = [
+            json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(d.glob("*.json"))
+            if _is_record(p)
+        ]
+        if case not in BASELINE or len(records) != 1:
+            sys.stdout.write(
+                f"{d.name}: ignored, not one run of a baseline case ({selection!r})\n"
+            )
+            continue
+        expected = _command(CASES[case].harness, CASES[case].args)
+        if records[0]["cmd"] != expected:
+            sys.stdout.write(
+                f"{d.name}: ignored, ran `{records[0]['cmd']}`, not case {case}'s own"
+                f" `{expected}`\n"
+            )
+            continue
+        found.setdefault(case, []).append((d, records[0]))
+    runs: dict[str, tuple[Path, dict[str, Any]]] = {}
+    for case, case_runs in found.items():
+        ordered = sorted(
+            case_runs, key=lambda run: datetime.fromisoformat(run[1]["ts"])
+        )
+        runs[case] = ([run for run in ordered if _quotable(run[1])] or ordered)[-1]
+        for d, _ in ordered:
+            if d != runs[case][0]:
+                sys.stdout.write(
+                    f"{d.name}: not judged; {case} is judged on {runs[case][0].name}\n"
+                )
+    problems += [f"{case}: no run" for case in BASELINE if case not in runs]
+    spans: list[tuple[float, float]] = []
+    for d, r in runs.values():
+        end = datetime.fromisoformat(r["ts"]).timestamp()
+        spans.append((end - r["duration_s"], end))
+        sys.stdout.write(f"{d.name}: {provenance(r)}, {r['duration_s']:.0f}s\n")
+        if not _quotable(r):
+            problems.append(
+                f"{d.name}: not quotable (failed, dirty or contended); re-run it"
+            )
+    shas = {r["commit"]["sha"] for _, r in runs.values()}
+    if len(shas) > 1:
+        problems.append(f"runs of {len(shas)} commits: {sorted(shas)}")
+    if spans:
+        wall = max(e for _, e in spans) - min(s for s, _ in spans)
+        longest = max(e - s for s, e in spans)
+        sys.stdout.write(f"# baseline: wall {wall:.0f}s, longest run {longest:.0f}s\n")
+    for problem in problems:
+        sys.stdout.write(f"PROBLEM {problem}\n")
     return 1 if problems else 0
 
 
@@ -464,6 +582,11 @@ def _failure_snippet(output: str) -> str:
 HOST_SAMPLE_S = 10.0
 
 
+def _command(harness: str, args: Sequence[str]) -> str:
+    """The command a run record names for *harness* run with *args*."""
+    return "uv run python " + shlex.join([f"benchmarks/{harness}", *args])
+
+
 def _run_one(
     path: Path,
     extra_args: list[str],
@@ -485,7 +608,7 @@ def _run_one(
     label = label or name
     cells_path = run_dir / f"{label}.cells.jsonl"
     out_path = run_dir / f"{label}.out"
-    cmd = "uv run python " + shlex.join([f"benchmarks/{name}", *extra_args])
+    cmd = _command(name, extra_args)
 
     suite_start = context["_samples"]["start"]
     now = _facts.host_sample()
@@ -816,6 +939,12 @@ def main(argv: list[str]) -> int:
         "benchmark)",
     )
     parser.add_argument(
+        "--check-baseline",
+        action="store_true",
+        help="judge the run directories given as the selection as one fanned-out release "
+        "baseline and exit (runs no benchmark)",
+    )
+    parser.add_argument(
         "--ledger",
         action="store_true",
         help="write the run under benchmarks/results/ instead of a temporary directory",
@@ -856,6 +985,8 @@ def main(argv: list[str]) -> int:
 
     if args.validate_ledger:
         return validate_ledger(RESULTS)
+    if args.check_baseline:
+        return check_baseline([Path(d) for d in args.selection])
     if args.tag and not args.ledger:
         parser.error("--tag names a ledger directory: pass --ledger with it")
     if args.tag and not re.fullmatch(r"[A-Za-z0-9._-]+", args.tag):

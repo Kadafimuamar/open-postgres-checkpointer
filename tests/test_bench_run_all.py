@@ -605,3 +605,181 @@ def test_the_run_table_names_each_part_of_a_split_harness(
     out = capsys.readouterr().out
     assert "core_set.py.b1" in out
     assert "core_set.py.b2" in out
+
+
+def test_baseline_runs_core_as_its_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``core``'s benchmarks 1 and 2 each run, and benchmark 3 as one case per graph that runs
+    both savers' threads of that graph, so their comparison shares a host."""
+    core_set = importlib.import_module("core_set")
+    benches: set[str] = set()
+    threads: set[tuple[str, tuple[str, ...]]] = set()
+    for name in run_all.BASELINE:
+        case = run_all.CASES[name]
+        if case.harness != "core_set.py":
+            continue
+        args = dict(zip(case.args[::2], case.args[1::2], strict=True))
+        if args["--benches"] not in {"1", "2", "3"}:
+            continue
+        benches.add(args["--benches"])
+        if "--long-kinds" in args:
+            arms = args.get("--arms")
+            selected = arms.split(",") if arms else core_set.gf.FOUR_ARMS
+            monkeypatch.setattr(core_set, "_SELECTED", frozenset(selected))
+            kind = args["--long-kinds"]
+            threads.add((kind, tuple(core_set._arms(kind))))
+    assert benches == {"1", "2", "3"}
+    assert threads == {(k, core_set.ARMS) for k in core_set.LONG_KINDS}
+
+
+def _baseline_ledger(tmp_path: Path, **changed: object) -> list[Path]:
+    """One passing run dir per baseline case, each 100 s long, ending 10 s after the one before;
+    *changed* replaces fields of the first case's run record."""
+    dirs: list[Path] = []
+    for i, case in enumerate(run_all.BASELINE):
+        d = tmp_path / f"2026-12-13-abc1234-{case}"
+        d.mkdir()
+        record: dict[str, object] = {
+            "kind": "run",
+            "verdict": "PASS",
+            "duration_s": 100.0,
+            "ts": f"2026-12-13T00:{i // 6:02d}:{i % 6 * 10:02d}+00:00",
+            "cmd": run_all._command(
+                run_all.CASES[case].harness, run_all.CASES[case].args
+            ),
+            "commit": {"sha": "a" * 40, "short_sha": "aaaaaaa", "dirty": False},
+            "host": {"contended": False, "io_full_peak": 0.1},
+        }
+        if i == 0:
+            record.update(changed)
+        (d / "x.py.json").write_text(json.dumps(record))
+        (d / "x.py.context.json").write_text("{}")
+        (d / "_env.json").write_text(json.dumps({"selection": f"case {case}"}))
+        dirs.append(d)
+    return dirs
+
+
+def test_check_baseline_passes_a_full_baseline_and_prints_its_wall_time(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_all.check_baseline(_baseline_ledger(tmp_path)) == 0
+    # The last run ends (n - 1) * 10 s after the first ends; each lasted 100 s.
+    wall = (len(run_all.BASELINE) - 1) * 10 + 100
+    assert f"# baseline: wall {wall}s, longest run 100s" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"verdict": "FAIL"},
+        {"commit": {"sha": "f" * 40, "short_sha": "fffffff", "dirty": False}},
+        {"commit": {"sha": "a" * 40, "short_sha": "aaaaaaa", "dirty": True}},
+        {"host": {"contended": True}},
+        {"host": {"contended": None}},
+    ],
+    ids=["failed", "other-commit", "dirty", "contended", "load-not-measured"],
+)
+def test_check_baseline_refuses_a_run_it_cannot_quote(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], changed: dict[str, object]
+) -> None:
+    assert run_all.check_baseline(_baseline_ledger(tmp_path, **changed)) == 1
+    assert "PROBLEM" in capsys.readouterr().out
+
+
+def test_check_baseline_names_the_case_from_the_run_not_the_dir(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dirs = _baseline_ledger(tmp_path)
+    (dirs[0] / "_env.json").write_text(json.dumps({"selection": "case core"}))
+    assert run_all.check_baseline(dirs) == 1
+    out = capsys.readouterr().out
+    assert f"PROBLEM {run_all.BASELINE[0]}: no run" in out
+    assert (
+        f"{dirs[0].name}: ignored, not one run of a baseline case ('case core')" in out
+    )
+
+
+def test_check_baseline_ignores_a_directory_that_is_not_a_baseline_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An A/B run at the release commit sits under the same glob; it must not fail the check."""
+    dirs = _baseline_ledger(tmp_path)
+    ab = tmp_path / "2026-12-13-abc1234-ab1"
+    ab.mkdir()
+    record = json.loads((dirs[0] / "x.py.json").read_text())
+    record["cmd"] = run_all._command("four_arm.py", ["--arms", "upstream", "--ks", "1"])
+    (ab / "four_arm.py.json").write_text(json.dumps(record))
+    (ab / "_env.json").write_text(json.dumps({"selection": "case four-arm"}))
+    assert run_all.check_baseline([*dirs, ab]) == 0
+    assert f"{ab.name}: ignored, ran `" in capsys.readouterr().out
+
+
+def test_check_baseline_ignores_a_run_with_arguments_added(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = run_all.CASES[run_all.BASELINE[0]]
+    cmd = run_all._command(case.harness, [*case.args, "--long-steps", "500"])
+    dirs = _baseline_ledger(tmp_path, cmd=cmd)
+    assert run_all.check_baseline(dirs) == 1
+    out = capsys.readouterr().out
+    assert (
+        f"{dirs[0].name}: ignored, ran `{cmd}`, not case {run_all.BASELINE[0]}'s own"
+        in out
+    )
+    assert f"PROBLEM {run_all.BASELINE[0]}: no run" in out
+    assert f"PROBLEM {dirs[0].name}" not in out
+
+
+def test_check_baseline_ignores_a_harness_run_by_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dirs = _baseline_ledger(tmp_path)
+    (dirs[0] / "_env.json").write_text(json.dumps({"selection": run_all.BASELINE[0]}))
+    assert run_all.check_baseline(dirs) == 1
+    out = capsys.readouterr().out
+    assert f"{dirs[0].name}: ignored, not one run of a baseline case" in out
+    assert f"PROBLEM {run_all.BASELINE[0]}: no run" in out
+    assert f"PROBLEM {dirs[0].name}" not in out
+
+
+def test_check_baseline_judges_the_latest_run_of_a_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A contended run and its later re-run, listed first so path order would judge the re-run."""
+    dirs = _baseline_ledger(tmp_path)
+    old = dirs[0].with_name("2026-12-12-abc1234-" + run_all.BASELINE[0])
+    dirs[0].rename(old)
+    record = json.loads((old / "x.py.json").read_text())
+    (old / "x.py.json").write_text(
+        json.dumps(
+            {**record, "ts": "2026-12-12T00:00:00+00:00", "host": {"contended": True}}
+        )
+    )
+    rerun = dirs[0]
+    rerun.mkdir()
+    for f in old.iterdir():
+        (rerun / f.name).write_text(f.read_text())
+    (rerun / "x.py.json").write_text(json.dumps(record))
+    assert run_all.check_baseline([rerun, *dirs[1:], old]) == 0
+    assert (
+        f"{old.name}: not judged; {run_all.BASELINE[0]} is judged on {rerun.name}"
+        in (capsys.readouterr().out)
+    )
+
+
+def test_check_baseline_keeps_a_good_run_over_a_later_contended_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A later contended run of a case (an A/B with its own command, say) does not displace it."""
+    dirs = _baseline_ledger(tmp_path)
+    late = dirs[0].with_name("2026-12-14-abc1234-ab1")
+    late.mkdir()
+    for f in dirs[0].iterdir():
+        late.joinpath(f.name).write_text(f.read_text())
+    record = json.loads((dirs[0] / "x.py.json").read_text())
+    (late / "x.py.json").write_text(
+        json.dumps(
+            {**record, "ts": "2026-12-14T00:00:00+00:00", "host": {"contended": True}}
+        )
+    )
+    assert run_all.check_baseline([late, *dirs]) == 0
+    assert f"{late.name}: not judged" in capsys.readouterr().out

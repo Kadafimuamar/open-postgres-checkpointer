@@ -29,10 +29,11 @@ values of each channel are patches, saver-compressed full copies or the serde's 
 3. Long thread: ``--long-steps`` steps of one ~300 B message, measured every
    ``--long-every`` steps (the growth curve), on ``plain``, ``delta`` and ``mixed`` (a
    ``DeltaChannel`` ``messages`` beside a plain ``notes`` channel that receives the same
-   messages). At the end, the whole thread through ``alist`` and through
-   ``aget_state_history``, paged by ``HISTORY_PAGE``: upstream's ``alist`` fetches every
-   matching row at once (``fetchall`` in ``aio.py`` of ``langgraph-checkpoint-postgres``
-   3.2.0), and an unpaged list of a long plain thread holds every checkpoint's value.
+   messages), each its own thread (``--long-kinds`` picks them). At the end, the whole
+   thread through ``alist`` and through ``aget_state_history``, paged by ``HISTORY_PAGE``:
+   upstream's ``alist`` fetches every matching row at once (``fetchall`` in ``aio.py`` of
+   ``langgraph-checkpoint-postgres`` 3.2.0), and an unpaged list of a long plain thread
+   holds every checkpoint's value.
    Each whole-thread read records its time per page (p50/p95), client CPU and VmHWM growth.
 4. Deep history: ``--deep-steps`` steps of one ~300 B message (three checkpoints a step),
    built as in 3 on ``plain``, ``delta`` (a snapshot every 100 updates, the default) and
@@ -132,6 +133,7 @@ ARMS = ("upstream", "ours")
 MODES = ("append", "summarise", "rewrite", "scattered", "oscillate", "encrypted")
 MSG_BYTES = 400  # benchmark 2's messages and summaries
 LONG_MSG_BYTES = 300
+LONG_KINDS = ("plain", "delta", "mixed")  # benchmark 3's graphs
 SCATTER = 16  # existing messages edited per scattered step
 HISTORY_PAGE = 100
 TINY_BYTES = 100  # benchmarks 6, 7 and 9's tiny messages
@@ -568,7 +570,11 @@ async def change_modes(
 
 
 async def long_thread(
-    base_uri: str, steps: int, every: int, empty: dict[str, int]
+    base_uri: str,
+    steps: int,
+    every: int,
+    kinds: Sequence[str],
+    empty: dict[str, int],
 ) -> None:
     gf.emit(
         f"\n## 3. Long thread — {steps} steps of ~{LONG_MSG_BYTES} B, every {every}"
@@ -576,7 +582,7 @@ async def long_thread(
     updates = [[_msg("l", t, LONG_MSG_BYTES)] for t in range(steps)]
     expected = _fold(updates)
     points = {*range(every, steps + 1, every), steps}
-    for kind in ("plain", "delta", "mixed"):
+    for kind in kinds:
         for name in _arms(kind):
             await thread(
                 base_uri,
@@ -1263,7 +1269,8 @@ async def run(args: Any) -> None:
         modes = args.modes.split(",")
         await change_modes(base_uri, modes, args.change_steps, args.change_k, empty)
     if 3 in benches:
-        await long_thread(base_uri, args.long_steps, args.long_every, empty)
+        kinds = args.long_kinds.split(",")
+        await long_thread(base_uri, args.long_steps, args.long_every, kinds, empty)
     if 4 in benches:
         await deep_history(base_uri, args.deep_steps, empty)
     if 5 in benches:
@@ -1306,6 +1313,11 @@ def main() -> None:
     parser.add_argument(
         "--long-every", type=int, default=500, help="3: steps between measurements"
     )
+    parser.add_argument(
+        "--long-kinds",
+        default=",".join(LONG_KINDS),
+        help="3: graphs, each its own thread",
+    )
     parser.add_argument("--deep-steps", type=int, default=700, help="4: steps")
     parser.add_argument("--fleet-threads", type=int, default=60, help="5: threads")
     parser.add_argument(
@@ -1336,6 +1348,8 @@ def main() -> None:
     args = parser.parse_args()
     if set(args.benches.split(",")) - set("123456789"):
         parser.error("--benches must each be one of 1-9")
+    if set(args.long_kinds.split(",")) - set(LONG_KINDS):
+        parser.error(f"--long-kinds must each be one of {', '.join(LONG_KINDS)}")
     if set(args.modes.split(",")) - set(MODES):
         parser.error(f"--modes must each be one of {', '.join(MODES)}")
     # 0 would read as no cache but run the saver's default bound
