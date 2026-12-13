@@ -269,16 +269,14 @@ The history read takes 10.35, 9.42, 8.64 ms of each ours turn (attributed, by re
 median of six interleaved repetitions. **Not met**: ours was 0.435× and 0.396× after the fix in
 the two A/Bs. Ours-core was 0.674× in the four-arm A/B.
 
-The figure of 0.8× is **`inferred`**. On the `817c14b` profile, removing the excess ours has over
-upstream would give that ratio:
-
-- the history read: 8.3 ms
-- `aget_tuple`: 1.4 ms
-- `aput`: 1.7 ms
+The figure of 0.8× is **`inferred`**. On the `817c14b` profile (ours wall 24.20 ms, upstream
+12.20 ms), removing ours' excess on the history read alone (8.3 ms) gives about 0.77× by wall.
+Also removing the `aget_tuple` (1.4 ms) and `aput` (1.7 ms) excess gives about 0.95×. So 0.8× asks
+for the history fix and a little more.
 
 ### What is left
 
-1. **The history statement takes 5 to 7 ms in the turn but about 2.5 ms alone.** The
+1. **The history statement takes about 4 to 8 ms in the turn but about 2.5 ms alone.** The
    section above traces this to the generic plan each pool connection caches while the thread is
    new (*scratch*). After `ANALYZE` the statement stays near 2.5 ms, and so it does with
    `force_custom_plan`. A real deployment gets statistics from autovacuum as its tables grow, so
