@@ -738,6 +738,7 @@ def test_check_baseline_ignores_a_harness_run_by_name(
     out = capsys.readouterr().out
     assert f"{dirs[0].name}: ignored, not one run of a baseline case" in out
     assert f"PROBLEM {run_all.BASELINE[0]}: no run" in out
+    assert f"PROBLEM {dirs[0].name}" not in out
 
 
 def test_check_baseline_judges_the_latest_run_of_a_case(
