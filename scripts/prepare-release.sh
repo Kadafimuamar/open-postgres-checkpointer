@@ -3,8 +3,8 @@
 #
 # Usage: scripts/prepare-release.sh [VERSION]
 #
-# VERSION is PEP 440 as CONTRIBUTING.md documents it: 1.2.3, or 1.2.3a1 / 1.2.3b1 /
-# 1.2.3rc1. Without it, the patch number of the current final version goes up by one.
+# VERSION is PEP 440 as CONTRIBUTING.md documents it, with or without a leading v:
+# 1.2.3, or 1.2.3a1 / 1.2.3b1 / 1.2.3rc1. Without it, the patch number of the current final version goes up by one.
 # It sets __version__ and heads the [Unreleased] entries of CHANGELOG.md with
 # "## [VERSION] - <today, UTC>", which leaves [Unreleased] empty.
 # The prepare-release workflow runs it; run it locally to see the same edits.
@@ -25,6 +25,7 @@ current=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$version_file")
 [[ -n "$current" ]] || refuse "no __version__ line in $version_file"
 
 version=${1:-}
+version=${version#v}  # v1.2.3 is taken as 1.2.3
 if [[ -z "$version" ]]; then
   [[ "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] ||
     refuse "current version $current is a pre-release; give the version to release"
