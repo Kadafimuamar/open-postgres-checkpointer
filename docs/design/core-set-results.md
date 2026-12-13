@@ -508,4 +508,7 @@ is 20 reads:
   is the planning on each read, together with the codec-thread hop. A fix changes base read SQL
   or how it is prepared, and has its own issue. A read that carries cached bases runs
   `GET_LATEST_SKIP_SQL` instead (`aio.py`, `aget_tuple`); the probe did not measure it, so
-  whether the other variants' gap has the same cause is open.
+  whether the other variants' gap has the same cause is open. The ledger shows the
+  `scratch200` gap in run 1 (1.24×) but not in run 2 (0.99×): with 20 reads and the slower
+  first-read mode two samples from the p50, a 20-read p50 does not resolve a 0.5 ms
+  difference, which the probe's 400 warm reads do (**`inferred`**).
