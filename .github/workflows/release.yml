@@ -61,7 +61,7 @@ jobs:
               exit 1
             fi
             if git rev-parse -q --verify "refs/tags/v${version}" > /dev/null; then
-              echo "::error::v${version} is already tagged; run prepare release for a new version"
+              echo "::error::v${version} is already tagged. Merge the release/v... PR that prepare release opened, wait for CI on main, then run release again"
               exit 1
             fi
           elif [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
