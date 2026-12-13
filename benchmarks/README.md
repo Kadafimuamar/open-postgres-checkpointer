@@ -98,7 +98,8 @@ A saver's variants run with its arm: `upstream pipeline` (upstream on one connec
 pipeline mode) with `upstream`, and `ours-core` (our saver writing full copies only) and the
 bounded-cache `ours <N>MB` arms with `ours`. `--arms` takes a comma list and defaults to all
 four. `four_arm.py`, `large_threads.py` and `core_set.py` accept it, so every case but
-`listing` and `soak` (our saver only) does; a harness without it rejects the flag.
+`listing` and `soak` (our saver only) and `turn-profile` (its own fixed delta arms) does; a
+harness without it rejects the flag.
 
 Every arm runs on a pool of `POOL_SIZE` connections (`_greenfield.py`), except
 `upstream pipeline`: upstream refuses a pool together with a pipeline
