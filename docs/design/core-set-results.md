@@ -500,13 +500,13 @@ is 20 reads:
   (**`inferred`** from the local cells files, which are not committed).
 - **Cause of the steady-state gap on `scratch200`: our read statement is planned on every
   call** (**`inferred`** from a scratch probe on `scratch200` on both workspaces, outside the
-  ledger; its numbers are in the follow-up issue to #81). After its first 5 executions,
+  ledger; its numbers are in #88). After its first 5 executions,
   Postgres keeps a generic plan for upstream's statement. It never keeps one for
   `GET_LATEST_SQL`, because the generic plan's
   estimate is about 120 times the custom plan's. The generic plan is also really slow when it
   is forced. Executing our statement takes less time than executing upstream's. The difference
   is the planning on each read, together with the codec-thread hop. A fix changes base read SQL
-  or how it is prepared, and has its own issue. A read that carries cached bases runs
+  or how it is prepared, and has its own issue, #88. A read that carries cached bases runs
   `GET_LATEST_SKIP_SQL` instead (`aio.py`, `aget_tuple`); the probe did not measure it, so
   whether the other variants' gap has the same cause is open. The ledger shows the
   `scratch200` gap in run 1 (1.24×) but not in run 2 (0.99×): with 20 reads and the slower
