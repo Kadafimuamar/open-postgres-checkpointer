@@ -8,7 +8,8 @@ our side tables and indexes included. "Ours / up" is ours divided by upstream on
 
 Every run below is `measured` before public release; their ledgers are not in this repository,
 and `just bench-case` reproduces the benchmarks (`benchmarks/README.md`). A run is named here by a
-short label.
+short label. The exception is [After optimization waves 1 and 2](#after-optimization-waves-1-and-2-measured),
+run on a Coder workspace with its ledgers in `benchmarks/results/`.
 
 | Run | What it holds |
 |---|---|
@@ -455,11 +456,13 @@ ledgers `2026-12-13-66c50f9-i49b9` and `…-i49b9b`. Value storage in KB as abov
 - **Storage reproduces the 1 KB floor run:** under 1 KB ours stores 0.85–1.06× upstream's value
   bytes, at 1–2 KB 0.67–0.75×, and `wide50` 0.80×; each figure moved by at most 0.04× between
   the two runs.
-- **Patched small reads (`scratch1024`, `scratch2048`) no longer show a steady penalty:** ours'
-  p50 was 1.72–5.60 ms against upstream's 1.47–3.40 ms. For `scratch1024` the order flipped between
-  runs; for `scratch2048` upstream was faster in both (1.47 vs 5.60 ms, 1.79 vs 2.09 ms). With
-  20 reads per variant, run-to-run swings (up to 3× on one variant) are larger than any gap, so
-  no ratio is quoted; the 2.9–3.4× of `core689` does not reproduce.
-- **`wide50` reads stay slower in both runs:** 7.09 and 5.08 ms against 1.99 and 2.08 ms
-  (2.4–3.6×). Its 50 values are compressed full copies, not patches, so each read decompresses
-  50 frames on the codec thread (**`inferred`**; not profiled).
+- **Ours reads slower in 17 of the 18 cells, patched or not.** The one exception is `scratch1024`
+  in run 2 (2.20 against 3.40 ms). Variants stored without a patch are slower too: `scratch200`
+  1.15× and 1.95×, `wide200` 1.72× and 1.33×, `scratch512` (one compressed copy) 3.14× and 2.55×.
+  So the gap is not only patch decoding.
+- **The size of the gap is not stable at 20 reads per variant.** The patched `scratch2048` was 3.81×
+  in run 1 and 1.17× in run 2, so these runs neither confirm nor refute the 2.9–3.4× of `core689`,
+  and no ratio is quoted.
+- **`wide50` is slower in both runs:** 7.09 and 5.08 ms against 1.99 and 2.08 ms (2.4–3.6×). That
+  is close to `scratch512`'s 2.6–3.1× with a single compressed value, so the number of frames
+  decompressed per read does not explain it on its own (**`inferred`**; not profiled).
