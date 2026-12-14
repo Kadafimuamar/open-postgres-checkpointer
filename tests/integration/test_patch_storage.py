@@ -402,6 +402,7 @@ async def test_a_read_of_a_missing_thread_never_waits_for_the_codec_thread(
 async def test_small_pending_writes_compress_on_the_loop_and_large_ones_hop(
     db: str,
     ours: AsyncOpenPostgresCheckpointer,
+    ours_full: AsyncOpenPostgresCheckpointer,
     codec_hops: Callable[[AsyncOpenPostgresCheckpointer], list[Any]],
 ) -> None:
     """ADR-0049: the hop costs more than compressing a small call's writes."""
@@ -411,9 +412,24 @@ async def test_small_pending_writes_compress_on_the_loop_and_large_ones_hop(
     await ours.aput_writes(last, [("m", messages(10))], "small")
     assert hops == []
 
-    await ours.aput_writes(last, [("m", "x" * _INLINE_WRITES_BYTES)], "large")
+    # A call whose individual writes each sit below the threshold still hops when their
+    # combined serialized bytes exceed _INLINE_WRITES_BYTES.
+    half_plus = "x" * (_INLINE_WRITES_BYTES // 2 + 1)
+    await ours.aput_writes(last, [("a", half_plus), ("b", half_plus)], "combined")
     assert len(hops) == 1
-    assert await _write_types(db, "t") == [FULL_TYPE, FULL_TYPE]
+
+    await ours.aput_writes(last, [("m", "x" * _INLINE_WRITES_BYTES)], "large")
+    assert len(hops) == 2
+    assert await _write_types(db, "t") == [FULL_TYPE] * 4
+
+    # Full-copies mode compresses nothing, so even a >64 KiB write never hops.
+    full_last = await grow(ours_full, "t-full", 1)
+    full_hops = codec_hops(ours_full)
+    await ours_full.aput_writes(
+        full_last, [("m", "x" * _INLINE_WRITES_BYTES)], "large-full"
+    )
+    assert full_hops == []
+    assert await _write_types(db, "t-full") == ["msgpack"]
 
 
 async def test_internal_dunder_channel_is_never_fetched_cached_or_patched(

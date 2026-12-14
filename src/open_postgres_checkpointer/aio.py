@@ -67,7 +67,7 @@ Rules a change must keep
    meet the fence inside the database.
 5. Serializing, compressing, patching and decoding run on the saver's one codec thread
    (``_on_codec_thread``), never on the event loop. One exception (ADR-0049):
-   ``aput_writes`` serializes on the event loop, as upstream does, and compresses there
+   ``aput_writes`` serializes on the event loop and compresses there
    too when its writes total at most ``_INLINE_WRITES_BYTES``. The bulk ``ext/`` reads
    (``aexport_thread``, ``aget_latest_tuples``, ``aget_channel_history``) decode on
    ``asyncio.to_thread`` instead, so they do not hold up live puts and reads.
@@ -373,7 +373,7 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
     In the saver's own methods, serializing stored values, compressing, patching
     and decoding them run on one thread per saver, never on the event loop, so zstd's large, short-lived buffers
     come from one allocator arena instead of one per worker thread. Pending writes
-    serialize on the event loop, as upstream's do, and a call's small writes compress there
+    serialize on the event loop, and a call's small writes compress there
     too ([ADR-0049](adr/0049-small-pending-writes-on-the-event-loop.md)). The checkpoint's
     inline JSON (primitive channel values of any size stay there) and its metadata are
     encoded and decoded by psycopg on the event loop, as upstream's are. glibc may still keep freed buffers
@@ -1042,8 +1042,8 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
         full_copies = self._full_copies
         patch_config = self.patch_config
 
-        # Each write in upstream's exact form, serialized on the event loop as upstream's
-        # are; only compressing a large call's writes goes to the codec thread (ADR-0049).
+        # Each write in upstream's exact form, serialized on the event loop;
+        # only compressing a large call's writes goes to the codec thread (ADR-0049).
         dumped = [self.serde.dumps_typed(v) for _, v in by_idx.values()]
 
         def encode() -> list[_patch.Encoded]:

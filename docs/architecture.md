@@ -87,7 +87,7 @@ projection, run leases, a Redis relay and a blob cache ([ADR-0039](adr/0039-out-
 3. One statement, array parameters, `ON CONFLICT`. A retried `put` is a no-op.
 4. On the base saver's paths, serializing, compressing, patching and decoding run on one thread per
    saver, never on the event loop. Bulk `ext/` reads decode on a worker thread instead
-   (how-it-works §4.5). `aput_writes` serializes on the event loop, as upstream does, and
+   (how-it-works §4.5). `aput_writes` serializes on the event loop and
    compresses a small call's writes there too ([ADR-0049](adr/0049-small-pending-writes-on-the-event-loop.md)).
 
 Seven rules close the main failure modes of patch storage:

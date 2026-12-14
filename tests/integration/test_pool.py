@@ -71,8 +71,7 @@ async def test_a_pool_without_autocommit_is_refused(fresh_db: str) -> None:
 
 
 async def test_writes_after_from_conn_string_exits_raise_pool_closed(db: str) -> None:
-    """Writes run the codec thread, which leaves with the pool, before they take a
-    connection; they must still say the saver is closed, as reads do."""
+    """Writes after ``from_conn_string`` exits must raise ``PoolClosed``, as reads do."""
     async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
         pass
     config: Any = {"configurable": {**T_CONFIG["configurable"], "checkpoint_id": "c"}}
@@ -99,6 +98,11 @@ async def test_async_context_manager_on_external_pool_shuts_down_codec_and_keeps
             await saver.adelete_thread("t")
         with pytest.raises(CheckpointerError, match="closed"):
             await saver.setup()
+        write_cfg: Any = {
+            "configurable": {**T_CONFIG["configurable"], "checkpoint_id": "c"}
+        }
+        with pytest.raises(CheckpointerError, match="closed"):
+            await saver.aput_writes(write_cfg, [("channel", 1)], "task")
         # The external pool remains healthy and usable by another saver.
         async with AsyncOpenPostgresCheckpointer(pool) as second:
             assert await second.aget_tuple(T_CONFIG) is not None
