@@ -6,6 +6,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `opc-compact` and `open_postgres_checkpointer.compact` (`compact`, `compact_sync`,
+  `CompactReport`, `DEFAULT_BATCH_BYTES`) to compress and patch existing upstream
+  `checkpoint_blobs` and `checkpoint_writes` history in place after adoption
+  ([ADR-0050](docs/adr/0050-in-place-compaction.md), #110). Runs in memory-bounded, resumable
+  batches with per-thread `FOR UPDATE SKIP LOCKED` locking on `opc_thread_head`, respects
+  `opc_patching_off`, supports `--dry-run` (`SET TRANSACTION READ ONLY`) and `--max-threads`,
+  leaves internal `__*` channels and already-`opc:` rows untouched, keeps each channel's latest
+  version and existing patch bases as full copies, and stays 100% reversible by `rehydrate`.
+
 ## [1.3.0] - 2026-12-14
 
 ### Added

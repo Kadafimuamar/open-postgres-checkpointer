@@ -267,6 +267,44 @@ async with AsyncOpenPostgresCheckpointer.from_conn_string(
     ...
 ```
 
+## Compacting existing upstream history in place
+
+Adopting an existing `langgraph-checkpoint-postgres` database requires no data migration, so
+historical rows remain in upstream's plain full-copy format until pruned or expired. Once no
+replica runs upstream's saver (step 3 of [Rolling out](#rolling-out)), you can compress and patch
+existing `checkpoint_blobs` and `checkpoint_writes` rows in place with `opc-compact`
+([ADR-0050](adr/0050-in-place-compaction.md)):
+
+```bash
+# Preview exact savings in a read-only transaction (no locks, no writes)
+opc-compact --dry-run
+
+# Compact in bounded passes of 100 threads (64 MiB batch budget by default)
+opc-compact --max-threads 100
+
+# Compact specific threads with custom thresholds and emit JSON
+opc-compact --thread-id t1 --thread-id t2 --min-compress-bytes 512 --json
+```
+
+`opc-compact` locks each thread's `opc_thread_head` row with `FOR UPDATE SKIP LOCKED` (skipping
+active threads without waiting), refuses if `opc_patching_off` is set, leaves internal `__*`
+channels and already-compacted `opc:` rows untouched, keeps each channel's latest version and any
+existing patch base as a full copy so live savers stay 1-hop valid, and writes rows that remain
+100% reversible by [`rehydrate`](rollback.md). In-place updates create dead tuples; run `VACUUM`
+(or `pg_repack`) on `checkpoint_blobs` and `checkpoint_writes` afterward to reclaim OS disk space.
+
+From Python ([API reference](api-reference.md#open_postgres_checkpointer.compact)):
+
+```python
+from open_postgres_checkpointer.compact import compact
+
+while True:
+    report = await compact(DB_URI, max_threads=100)
+    print(report.format_text())
+    if not report.has_more:
+        break
+```
+
 ## Known limits
 
 Figures below come from the benchmark cases in
@@ -363,8 +401,9 @@ never regenerated to match the code; a new format adds files beside them.
 `open_postgres_checkpointer.__all__` together with `open_postgres_checkpointer.rehydrate`
 (`rehydrate`, `rehydrate_sync`, `RehydrateReport`, `DEFAULT_BATCH_BYTES`), the `opc-rehydrate`
 CLI, `open_postgres_checkpointer.calibrate` (`calibrate`, `CalibrationReport`, `CorpusStats`,
-`ChannelBytes`, `StorageEstimate`, `DEFAULT_MAX_THREADS`, `DEFAULT_MAX_BYTES`, `DEFAULT_ACTIVE_THREADS`), and the
-`opc-calibrate` CLI. Everything in `_`-prefixed modules (`_connection`, `_sql`, `_patch`,
+`ChannelBytes`, `StorageEstimate`, `DEFAULT_MAX_THREADS`, `DEFAULT_MAX_BYTES`, `DEFAULT_ACTIVE_THREADS`), the
+`opc-calibrate` CLI, `open_postgres_checkpointer.compact` (`compact`, `compact_sync`,
+`CompactReport`, `DEFAULT_BATCH_BYTES`), and the `opc-compact` CLI. Everything in `_`-prefixed modules (`_connection`, `_sql`, `_patch`,
 `_migrations`, `_errors`) and any `_`-prefixed attribute is internal and may change in any release.
 That public API includes `stats()` on both savers and the `SaverStats` it returns: in-process
 counters (base-cache hits, misses and evictions, wire-skip hits, patch and full-copy writes,
