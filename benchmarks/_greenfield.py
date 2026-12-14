@@ -576,6 +576,9 @@ READ_SAMPLES = 20
 PUT_WINDOW = 50
 #: Connections in every arm's pool (the benchmark rule: the same pool size on every arm).
 POOL_SIZE = 8
+#: Executions Postgres plans custom before it weighs a prepared statement's generic plan
+#: (``choose_custom_plan`` in ``plancache.c``).
+CUSTOM_PLANS = 5
 
 
 # ──────────────────────────────────────────────────────────────── call timing
@@ -1046,6 +1049,10 @@ def serialized(msgs: Sequence[Any]) -> bytes:
 async def timed_reads(saver: TimedSaver | CoreSaver) -> list[float]:
     wall: list[float] = []
     config: Any = {"configurable": {"thread_id": THREAD_ID, "checkpoint_ns": ""}}
+    # Untimed: the pool hands out its connections in turn, and after an ANALYZE each plans
+    # its reads again; this takes every one past its custom plans to a warm, generic plan.
+    for _ in range(POOL_SIZE * (CUSTOM_PLANS + 1)):
+        await saver.aget_tuple(config)
     for _ in range(READ_SAMPLES):
         t0 = time.perf_counter()
         await saver.aget_tuple(config)

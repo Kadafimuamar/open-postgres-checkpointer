@@ -214,6 +214,10 @@ A speed or disk claim about this saver records:
   whether or not autovacuum has reached the tables yet. Autovacuum stays on, so it can
   analyse them again during the timed turns. The
   never-analysed case is its own workload, `W-delta-nostats` (autovacuum off on its tables).
+  The `get` reads `core_set.py` and `large_threads.py` time (`_greenfield.timed_reads`) follow
+  `POOL_SIZE` × 6 untimed reads, so every pool connection is past Postgres's 5 custom plans
+  and no timed read plans afresh, as a connection's first read does after an `ANALYZE` (the
+  `VACUUM (ANALYZE)` that measures disk is one).
   The `.out` header states the condition and the run record's `server.settings` the
   server's `autovacuum`;
 - **provenance:** a clean commit, an uncontended host, results in the ledger. A dirty or
