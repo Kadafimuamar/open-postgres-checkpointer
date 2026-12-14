@@ -475,17 +475,17 @@ def select_sql(where: LiteralString) -> LiteralString:
     One statement, so the values come from the same snapshot as the checkpoints that name
     them.
     """
-    return _read_sql(_page_sql(where))
+    return _read_sql(_page_sql(where, "%(limit)s"))
 
 
-def _page_sql(where: LiteralString) -> LiteralString:
+def _page_sql(where: LiteralString, limit: LiteralString) -> LiteralString:
     return f"""
     SELECT thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint,
            metadata
     FROM checkpoints
     WHERE {where}
     ORDER BY {ORDER}
-    LIMIT %(limit)s"""  # noqa: S608 -- interpolates this module's ORDER and callers' fixed predicates
+    LIMIT {limit}"""  # noqa: S608 -- interpolates this module's ORDER and callers' fixed predicates
 
 
 def _with_bases(*, skip: bool) -> LiteralString:
@@ -636,10 +636,12 @@ _LATEST: LiteralString = (
     "thread_id = %(thread_id)s AND checkpoint_ns = %(checkpoint_ns)s"
 )
 _BY_ID: LiteralString = _LATEST + " AND checkpoint_id = %(checkpoint_id)s"
-GET_LATEST_SQL = select_sql(_LATEST)
+# A literal LIMIT 1: a parameter there is guessed at a tenth of the thread, which prices the
+# generic plan so far above the custom one that every read is planned again (#88).
+GET_LATEST_SQL = _read_sql(_page_sql(_LATEST, "1"))
 GET_BY_ID_SQL = select_sql(_BY_ID)
-GET_LATEST_SKIP_SQL = _read_sql(_page_sql(_LATEST), skip=True)
-GET_BY_ID_SKIP_SQL = _read_sql(_page_sql(_BY_ID), skip=True)
+GET_LATEST_SKIP_SQL = _read_sql(_page_sql(_LATEST, "1"), skip=True)
+GET_BY_ID_SKIP_SQL = _read_sql(_page_sql(_BY_ID, "%(limit)s"), skip=True)
 # The keyset cursor: the rows after (`after_id`, `after_thread`, `after_ns`) in `ORDER`.
 # The plain bound lets an index range scan stop at the cursor; the row comparison breaks
 # ties between threads and namespaces that share a checkpoint id.
