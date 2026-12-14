@@ -1073,6 +1073,15 @@ def _align_thread_cut(
         if next_blob is not None
         else None
     )
+    # Only channels stored in checkpoint_blobs can advance the blob cursor; inline
+    # primitive channels in channel_versions (e.g. counters, branch markers) must not
+    # mark an uncut namespace as having unread blobs.
+    blob_channels: set[tuple[str, str]] = (
+        {(r["checkpoint_ns"], r["channel"]) for r in blob_rows}
+        | {(next_blob["checkpoint_ns"], next_blob["channel"])}
+        if next_blob is not None
+        else set()
+    )
     for cp in checkpoint_rows:
         ns: str = cp["checkpoint_ns"]
         cp_id: str = cp["checkpoint_id"]
@@ -1086,6 +1095,7 @@ def _align_thread_cut(
             if (
                 blob_cut_key is not None
                 and ns not in first_unread_blob_cp
+                and (ns, ch) in blob_channels
                 and (ver, ns, ch) >= blob_cut_key
             ):
                 first_unread_blob_cp[ns] = cp_id

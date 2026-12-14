@@ -588,7 +588,9 @@ def test_align_thread_cut_trims_to_shared_checkpoint_prefix() -> None:
         {
             "checkpoint_ns": "sub:done",
             "checkpoint_id": "0005",
-            "channel_versions": {"m": "0002"},
+            # "count" is an inline primitive channel (never stored in checkpoint_blobs)
+            # whose version exceeds next_blob; it must not falsely mark sub:done as cut.
+            "channel_versions": {"m": "0002", "count": "0005"},
         },
         {
             "checkpoint_ns": "sub:cut",
