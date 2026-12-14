@@ -8,6 +8,7 @@ import importlib
 import inspect
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -183,3 +184,32 @@ def test_s6_sequential_rotates_the_arms_per_repeat(
     monkeypatch.setattr(s6, "_cell", _ignore)
     asyncio.run(s6.sequential("uri", 1, 3, dict.fromkeys(arms, 0)))
     assert next(name for rep, name in order if rep == 1) == "upstream+root_idx"
+
+
+def test_timed_reads_time_only_warm_pool_connections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an ``ANALYZE`` each pool connection plans its reads again, and Postgres plans a
+    prepared statement's first 5 executions custom; timing those moved upstream's own
+    ``get`` p50 up to 3x between runs of unchanged code (#95)."""
+    clock = [0.0]
+    monkeypatch.setattr(gf, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
+
+    class PooledSaver:
+        """Each read on the pool's next connection, in turn as ``psycopg_pool`` hands them
+        out: 100 ms while the connection is planning (its first 6 reads), then 1 ms."""
+
+        def __init__(self) -> None:
+            self.reads = [0] * gf.POOL_SIZE
+            self.calls = 0
+
+        async def aget_tuple(self, config: object) -> None:
+            conn = self.calls % gf.POOL_SIZE
+            self.calls += 1
+            self.reads[conn] += 1
+            clock[0] += 0.1 if self.reads[conn] <= 6 else 0.001
+
+    wall = asyncio.run(gf.timed_reads(cast("Any", PooledSaver())))
+
+    assert len(wall) == gf.READ_SAMPLES
+    assert max(wall) == pytest.approx(1.0)

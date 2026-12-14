@@ -25,7 +25,13 @@ def _conc(rep: int, arm: str, turns_per_s: float) -> str:
     )
 
 
-def _run_dir(root: Path, name: str, sha: str, turns: list[float]) -> Path:
+def _run_dir(
+    root: Path,
+    name: str,
+    sha: str,
+    turns: list[float],
+    ts: str = "2026-01-01T00:00:00+00:00",
+) -> Path:
     """A ledger directory of one run: ours's K=1 turns/s per repetition, plus lines the
     table must skip (an aggregate, a lag run)."""
     d = root / name
@@ -35,14 +41,16 @@ def _run_dir(root: Path, name: str, sha: str, turns: list[float]) -> Path:
         "CONC-MEDIAN W-delta  K=1   ours               aput p50 per rep=1.97ms median=1.97ms",
         "LAG  W-delta  K=1   ours               loop lag p50/p95=0.19/1.46ms",
     ]
-    (d / _ab.OUT).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (d / "four_arm.py.out").write_text("\n".join(lines) + "\n", encoding="utf-8")
     record = {
         "commit": {"sha": sha, "short_sha": sha[:7], "dirty": False},
         "verdict": "PASS",
         "host": {"contended": False, "io_full_peak": 0.0},
         "cmd": "uv run python benchmarks/four_arm.py --ks 1",
+        "stdout_path": "four_arm.py.out",
+        "ts": ts,
     }
-    (d / _ab.RECORD).write_text(json.dumps(record), encoding="utf-8")
+    (d / "four_arm.py.json").write_text(json.dumps(record), encoding="utf-8")
     return d
 
 
@@ -65,6 +73,18 @@ def test_table_pools_every_repetition_of_both_runs_per_commit(tmp_path: Path) ->
     assert "| CONC W-delta K=1 | ours | aput p95 (ms) | 6 | 7.5 |" in table
     assert "CONC-MEDIAN" not in table
     assert "loop lag" not in table
+
+
+def test_runs_are_listed_in_the_order_they_ran(tmp_path: Path) -> None:
+    """In #88's ``i88ab2`` pair the fix ran first (04:23Z) and the base second (05:05Z);
+    the list follows each record's ``ts``, while the first directory stays the base."""
+    dirs = [
+        _run_dir(tmp_path, "base", "a" * 40, [1.0], "2026-12-14T05:05:00+00:00"),
+        _run_dir(tmp_path, "fix", "b" * 40, [2.0], "2026-12-14T04:23:00+00:00"),
+    ]
+    table = _ab.summarize(dirs)
+    assert table.index("- `fix`") < table.index("- `base`")
+    assert table.startswith(f"# A/B: base {'a' * 7}, fix {'b' * 7}")
 
 
 def test_a_side_without_the_row_shows_no_change(tmp_path: Path) -> None:
@@ -167,6 +187,101 @@ def test_parse_reads_split_lines() -> None:
 def test_an_unreadable_repetition_line_is_an_error() -> None:
     with pytest.raises(ValueError, match="cannot read"):
         _ab.parse_reps("W-delta  N=400   rep=0 ours")
+
+
+def test_an_unreadable_steps_line_is_an_error() -> None:
+    with pytest.raises(ValueError, match="cannot read"):
+        _ab.parse_reps("b9-plain-edge upstream steps=400")
+
+
+#: Benchmark 6's upstream line from
+#: benchmarks/results/2026-12-13-18e81d7-concurrency/core_set.py.out, from ``wall=`` on.
+_B6_HEAD = "b6-plain-elephant        upstream steps=1000  wall=15,184ms mouse step p50/p95=748.97/3029.29ms max=3038"
+_B6_OLD = f"{_B6_HEAD} elephant steps=4221 3005 3012ms mouse steps during it=400 p50/p95=2738.68/3035.44ms max=3038 values=ok"
+#: The same numbers in the suffix core_set.py writes now.
+_B6_NEW = (
+    f"{_B6_HEAD} elephant step0=4221ms elephant step1=3005ms elephant step2=3012ms "
+    "during n=400 during p50/p95=2738.68/3035.44ms during max=3038 values=ok"
+)
+
+
+def test_a_metric_named_twice_in_one_line_is_an_error() -> None:
+    """A committed benchmark 6 line names ``max`` twice; it must not pool into n=2."""
+    with pytest.raises(ValueError, match="'max' named twice"):
+        _ab.parse_reps(_B6_OLD)
+
+
+def test_parse_reads_every_benchmark_6_elephant_metric() -> None:
+    reps = _ab.parse_reps(_B6_NEW)
+    where, arm = "b6-plain-elephant steps=1000", "upstream"
+    assert {metric: xs for (_, _, metric), xs in reps.items()} == {
+        "wall (ms)": [15184.0],
+        "mouse step p50 (ms)": [748.97],
+        "mouse step p95 (ms)": [3029.29],
+        "max": [3038.0],
+        "elephant step0 (ms)": [4221.0],
+        "elephant step1 (ms)": [3005.0],
+        "elephant step2 (ms)": [3012.0],
+        "during n": [400.0],
+        "during p50 (ms)": [2738.68],
+        "during p95 (ms)": [3035.44],
+        "during max": [3038.0],
+    }
+    assert {(w, a) for w, a, _ in reps} == {(where, arm)}
+
+
+#: Benchmark 9's lines from benchmarks/results/2026-12-14-65f984b-i88b9q1/core_set.py.out,
+#: shortened: an arm's line, then its indented line, which the table skips.
+_B9_LINES = """\
+## 9. Small-value floor — 400 steps
+b9-plain-edge            upstream steps=400   total=     2,727,936 above-empty=     2,482,176 per-table={'checkpoints': 1572864} aput p50/p95=1.47/2.86ms get p50/p95={get}/4.09ms
+    b9-plain-edge upstream: rss growth=0.1MB roundtrip=ok
+"""
+
+
+def _core_set_dir(root: Path, name: str, sha: str, get_p50: float) -> Path:
+    """A ledger directory of one ``core_set.py --benches 9`` run, with its sidecars."""
+    d = root / name
+    d.mkdir()
+    (d / "core_set.py.out").write_text(
+        _B9_LINES.replace("{get}", f"{get_p50:.2f}"), encoding="utf-8"
+    )
+    record = {
+        "commit": {"sha": sha, "short_sha": sha[:7], "dirty": False},
+        "verdict": "PASS",
+        "host": {"contended": False, "io_full_peak": 0.0},
+        "cmd": "uv run python benchmarks/core_set.py --benches 9",
+        "stdout_path": "core_set.py.out",
+        "ts": "2026-01-01T00:00:00+00:00",
+    }
+    (d / "core_set.py.json").write_text(json.dumps(record), encoding="utf-8")
+    for sidecar in ("core_set.py.context.json", "_context.json", "_env.json"):
+        (d / sidecar).write_text("{}", encoding="utf-8")
+    return d
+
+
+def test_table_reads_a_core_set_run(tmp_path: Path) -> None:
+    """``--summarize`` reads each run's own record and output, not four-arm's (#95)."""
+    dirs = [
+        _core_set_dir(tmp_path, "b", "a" * 40, 1.28),
+        _core_set_dir(tmp_path, "f", "b" * 40, 3.98),
+    ]
+    table = _ab.summarize(dirs).splitlines()
+    assert (
+        "| b9-plain-edge steps=400 | upstream | get p50 (ms) | 1 | 1.28 | 1.28..1.28 | 0 "
+        "| 1 | 3.98 | 3.98..3.98 | 0 | +2.7 (+210.9%) |"
+    ) in table
+    assert (
+        "| b9-plain-edge steps=400 | upstream | above-empty | 1 | 2,482,176 |"
+        in "\n".join(table)
+    )
+
+
+def test_a_directory_without_one_run_record_is_refused(tmp_path: Path) -> None:
+    d = _core_set_dir(tmp_path, "b", "a" * 40, 1.0)
+    (d / "core_set.py.json").unlink()
+    with pytest.raises(SystemExit, match="one run record"):
+        _ab.summarize([d, _core_set_dir(tmp_path, "f", "b" * 40, 1.0)])
 
 
 #: A runner that writes a ledger directory and then fails, as run_all.py does on a FAIL.
