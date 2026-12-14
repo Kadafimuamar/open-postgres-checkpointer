@@ -28,11 +28,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CONC W-graph K=32` `ours` rose 6.3 % (133.8 → 142.25 turns/s, `aput` p50 50.20 → 39.73 ms), and
   `LAG W-delta K=8` `ours` loop lag p50/p95 was 1.95–2.01 / 7.70–7.89 ms (base 1.49–1.98 /
   6.23–7.22 ms). Stored rows and disk are unchanged (#47).
-- `opc-calibrate` reads each thread's pending writes before its blobs, capped at half of the
-  `--max-bytes` budget left (and again with what the blobs leave unused, so a thread that fits
-  under the cap is read whole), so a sample the cap cuts still counts pending writes. Before, blobs
-  could spend the whole budget first: on the #55 soak database it sampled 0 writes. A corpus
-  without pending writes samples as before (#99).
+- `opc-calibrate` spreads `--max-bytes` across the selected threads instead of letting the first
+  long thread spend the whole cap and skip the rest, and redistributes any unused budget from
+  smaller threads to earlier cut threads so a corpus that fits under `--max-bytes` is read whole
+  regardless of thread order. Within each thread's share, pending writes are read before blobs
+  (capped at half of the share, and again with whatever blobs leave unused, so a cut sample still
+  counts pending writes instead of sampling 0 writes as on the #55 soak database); when a thread is
+  cut, blobs and pending writes are trimmed to their shared checkpoint prefix so neither table is
+  over-represented in `channel_bytes` or `recommended_config`. A corpus without pending writes
+  samples as before (#99, #103).
 
 ### Fixed
 
