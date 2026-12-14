@@ -302,6 +302,17 @@ def blobs_read(
     }
 
 
+def rows_read(plan: dict[str, Any], relation: str) -> int:
+    """Rows an ``EXPLAIN (ANALYZE, FORMAT JSON)`` plan's scans of ``relation`` read, over all
+    their loops: returned or removed by a filter."""
+    own = 0
+    if plan.get("Relation Name") == relation:
+        own = (plan["Actual Rows"] + plan.get("Rows Removed by Filter", 0)) * plan[
+            "Actual Loops"
+        ]
+    return own + sum(rows_read(p, relation) for p in plan.get("Plans", []))
+
+
 async def read_back(
     saver: BaseCheckpointSaver[Any], thread: str
 ) -> dict[tuple[str, str], Any]:

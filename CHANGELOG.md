@@ -13,6 +13,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of 1, cost it far above the per-call plan, and never adopted it; the limit is now a literal
   `LIMIT 1`. On a quiet 16-CPU host after `VACUUM (ANALYZE)`, the statement's p50 fell from
   0.72–0.91 ms to 0.26–0.41 ms and `aget_tuple`'s from 1.32–1.39 ms to 0.58–0.71 ms (#88).
+- `aget_delta_channel_history`, `aget_channel_history`, `afork_thread` and `rehydrate` no longer read a whole thread at each step. Their walks and value lookups joined the thread on its id plus a join column. When the
+  planner expected a thread to hold a few rows, it read the thread at every hop, or read it
+  once and compared it again at every hop, so a walk did hops times the thread's work. A
+  generic plan expects that on any database of many threads; `rehydrate`'s lookups took the
+  thread from another table and expected it in every plan. Each step is now a primary-key
+  probe. On a 2,400-checkpoint thread among 2,000 others, a delta-history walk went from
+  2,880,000 rows compared to 2,400 key probes, a channel-history read from 5,760,000 rows read
+  to 2,400, and a 500-patch rehydrate batch from 136,000 to 500. On the four-arm benchmark's
+  never-analysed `DeltaChannel` thread, `aget_delta_channel_history` takes 9.6 ms at the median
+  instead of 24.1 ms (two runs per side on two Coder nodes). The rows returned are unchanged.
 
 ## [1.2.1] - 2026-12-13
 

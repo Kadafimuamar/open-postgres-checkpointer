@@ -17,6 +17,9 @@ from psycopg import AsyncConnection, sql
 
 from open_postgres_checkpointer import AsyncOpenPostgresCheckpointer, _patch, _sql
 from open_postgres_checkpointer.aio import _LIST_PAGE_SIZE
+from open_postgres_checkpointer.ext import _sql as ext_sql
+
+from ._lifecycle import rows_read
 
 pytestmark = pytest.mark.integration
 
@@ -275,6 +278,159 @@ async def test_skip_read_probes_the_key(db: str) -> None:
             plan = "\n".join(str(r[0]) for r in await cur.fetchall())
             assert "Seq Scan on opc_blob_patch" not in plan, f"{mode}:\n{plan}"
             assert "Seq Scan on checkpoint_blobs" not in plan, f"{mode}:\n{plan}"
+
+
+_CHAIN = 300
+_SUBGRAPH = 100
+_SMALL_THREADS = 2_000
+
+
+async def _long_thread_among_many(conn: AsyncConnection[Any]) -> None:
+    """Thread ``t``: a parent chain of ``_CHAIN`` root checkpoints, each naming its own
+    version of ``m``; every version after the first is a patch against the first. In
+    namespace ``sub``, a chain of ``_SUBGRAPH`` checkpoints: only the newest names a root
+    checkpoint on that chain, so a fork reaches the rest by walking up from it."""
+    counts = {"chain": _CHAIN, "sub": _SUBGRAPH, "small": _SMALL_THREADS}
+    await conn.execute(
+        """
+        CREATE TEMP TABLE rows_of AS
+        SELECT th.t, i
+        FROM (SELECT 't' AS t, %(chain)s AS n
+              UNION ALL SELECT 'o' || k, 2 FROM generate_series(1, %(small)s) k) th
+        CROSS JOIN LATERAL generate_series(1, th.n) i
+        """,
+        counts,
+    )
+    await conn.execute(
+        """
+        INSERT INTO checkpoints
+            (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint)
+        SELECT t, '', lpad(i::text, 6, '0'),
+               CASE WHEN i > 1 THEN lpad((i - 1)::text, 6, '0') END,
+               jsonb_build_object('v', 4, 'channel_values', '{}'::jsonb,
+                   'channel_versions', jsonb_build_object('m', lpad(i::text, 6, '0')))
+        FROM rows_of
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob)
+        SELECT t, '', 'm', lpad(i::text, 6, '0'),
+               CASE WHEN t = 't' AND i > 1 THEN 'opc:x' ELSE 'msgpack' END, '\\x00'
+        FROM rows_of
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO opc_blob_patch (thread_id, checkpoint_ns, channel, version, base_version)
+        SELECT 't', '', 'm', lpad(i::text, 6, '0'), '000001'
+        FROM generate_series(2, %(chain)s) i
+        """,
+        counts,
+    )
+    await conn.execute(
+        """
+        INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id,
+                                 parent_checkpoint_id, checkpoint, metadata)
+        SELECT 't', 'sub', lpad(i::text, 6, '0'),
+               CASE WHEN i > 1 THEN lpad((i - 1)::text, 6, '0') END,
+               jsonb_build_object('v', 4, 'channel_values', '{}'::jsonb,
+                   'channel_versions', '{}'::jsonb),
+               jsonb_build_object('parents', jsonb_build_object('',
+                   CASE WHEN i = %(sub)s THEN lpad(%(chain)s::text, 6, '0') ELSE 'x' END))
+        FROM generate_series(1, %(sub)s) i
+        """,
+        counts,
+    )
+    await conn.execute("VACUUM ANALYZE")
+
+
+@pytest.mark.parametrize("mode", ["force_generic_plan", "force_custom_plan"])
+@pytest.mark.parametrize(
+    ("text", "args", "relation"),
+    [
+        pytest.param(
+            ext_sql.CHANNEL_HISTORY_LATEST_SQL,
+            {"thread_id": "t", "checkpoint_ns": "", "channel": "m"},
+            "checkpoints",
+            id="CHANNEL_HISTORY_LATEST_SQL",
+        ),
+        pytest.param(
+            ext_sql.CHANNEL_HISTORY_BY_ID_SQL,
+            {
+                "thread_id": "t",
+                "checkpoint_ns": "",
+                "checkpoint_id": f"{_CHAIN:06d}",
+                "channel": "m",
+            },
+            "checkpoints",
+            id="CHANNEL_HISTORY_BY_ID_SQL",
+        ),
+        pytest.param(
+            _sql.DELTA_HISTORY_LATEST_SQL,
+            # no checkpoint holds `zz`, so the walk climbs the whole chain
+            {"thread_id": "t", "checkpoint_ns": "", "channels": ["zz"]},
+            "checkpoints",
+            id="DELTA_HISTORY_LATEST_SQL",
+        ),
+        pytest.param(
+            ext_sql.FORK_THREAD_SQL,
+            {
+                "source": "t",
+                "target": "fork",
+                "checkpoint_id": f"{_CHAIN:06d}",
+                "include_subgraphs": True,
+            },
+            "checkpoints",
+            id="FORK_THREAD_SQL",
+        ),
+        pytest.param(
+            _sql.REHYDRATE_PATCHES_SQL.format(after="TRUE").replace("%s", "%(limit)s"),
+            {"limit": 500},
+            "checkpoint_blobs",
+            id="REHYDRATE_PATCHES_SQL",
+        ),
+    ],
+)
+async def test_per_row_lookups_probe_the_key_on_a_long_thread_among_many(
+    db: str,
+    mode: str,
+    text: LiteralString,
+    args: dict[LiteralString, Any],
+    relation: str,
+) -> None:
+    """A walk's hop, or a patch's own and base rows, is one primary-key probe. A plan that
+    guesses the thread at two rows otherwise reads the whole thread at every hop or patch,
+    by a scan or by a join filter over it once materialized: work grows with its square."""
+    async with await AsyncConnection.connect(db, autocommit=True) as conn:
+        await _long_thread_among_many(conn)
+        prepared = text
+        for dollar, name in zip(("$1", "$2", "$3", "$4"), args, strict=False):
+            prepared = prepared.replace("%(" + name + ")s", dollar)
+        await conn.execute("PREPARE probe AS " + prepared)
+        await conn.execute(
+            sql.SQL("SET plan_cache_mode = {}").format(sql.Literal(mode))
+        )
+        async with conn.transaction(force_rollback=True):  # the fork writes
+            cur = await conn.execute(
+                sql.SQL(
+                    "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE probe ({})"
+                ).format(sql.SQL(", ").join(map(sql.Literal, args.values())))
+            )
+            row = await cur.fetchone()
+    assert row is not None
+    plan = row[0][0]["Plan"]
+    read = rows_read(plan, relation) + _join_filter_removed(plan)
+
+    # linear in the thread: a fork also reads the whole thread to select and count it
+    thread = _CHAIN + _SUBGRAPH
+    assert read <= 5 * thread, f"{relation}: {read} rows read, thread of {thread}"
+
+
+def _join_filter_removed(plan: dict[str, Any]) -> int:
+    """Rows the plan's join filters compared and dropped, over all their loops."""
+    own = plan.get("Rows Removed by Join Filter", 0) * plan.get("Actual Loops", 1)
+    return own + sum(_join_filter_removed(p) for p in plan.get("Plans", []))
 
 
 def _record_reads(
