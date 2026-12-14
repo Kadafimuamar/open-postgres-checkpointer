@@ -6,9 +6,10 @@ fix, and copies each run's ledger directory (``<date>-<sha>-ab<n>``) into
 without pipeline mode, so the benchmark rule holds. Then it prints one table over every
 repetition of every run and writes it to the last run's ``_ab.md``.
 
-The table is read from ``four_arm.py.out``, not the cells: cells are gitignored, so the
-``.out`` is what a committed ledger keeps. ``--summarize DIR...`` tables runs already in the
-ledger; the first directory's commit is the base.
+The table is read from each run's output (its record's ``stdout_path``), not the cells:
+cells are gitignored, so the ``.out`` is what a committed ledger keeps. ``--summarize DIR...``
+tables runs already in the ledger, of ``four_arm.py`` or ``core_set.py``; the first
+directory's commit is the base.
 """
 
 from __future__ import annotations
@@ -31,8 +32,6 @@ if TYPE_CHECKING:
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
-OUT = "four_arm.py.out"
-RECORD = "four_arm.py.json"
 TABLE = "_ab.md"
 
 #: One repetition's line: ``[<prefix> ]<workload> N=|K=<n> rep=<r> <arm>[:] <metrics>``.
@@ -45,21 +44,26 @@ _REP_LINE = re.compile(
 #: A line naming one repetition. Aggregates (``SUMMARY``, ``LAG``, ``CONC-MEDIAN``'s
 #: ``per rep=1.97, ...``) have none; one that ``_REP_LINE`` cannot read is an error.
 _HAS_REP = re.compile(r"(?<!\S)rep=\d+\s")
+#: ``core_set.py``'s line, one per arm and point of a run: ``<workload> <arm> steps=<n> <metrics>``.
+_STEPS_LINE = re.compile(
+    r"(?P<prefix>)(?P<workload>\S+)\s+(?P<arm>\S+)\s+(?P<size>steps=\d+)\s+(?P<metrics>.*)"
+)
 _NUM = r"-?[\d,]+(?:\.\d+)?"
 #: ``name=value[unit]`` or ``name p50/p95=a/b[unit]``; a quoted or non-numeric value
 #: (``toast='pglz'``, ``roundtrip=ok(...)``) does not match.
 _METRIC = re.compile(
-    rf"(?P<name>[A-Za-z_][\w/() ]*?)=\s*(?P<a>{_NUM})(?:/(?P<b>{_NUM}))?(?P<unit>[A-Za-z%]*)"
+    rf"(?P<name>[A-Za-z_][\w/() -]*?)=\s*(?P<a>{_NUM})(?:/(?P<b>{_NUM}))?(?P<unit>[A-Za-z%]*)"
 )
 
 Key = tuple[str, str, str]  # (where, arm, metric)
 
 
 def parse_reps(text: str) -> dict[Key, list[float]]:
-    """Every repetition's value of each (where, arm, metric) in a ``four_arm.py`` output."""
+    """Every repetition's value of each (where, arm, metric) in a ``four_arm.py`` or
+    ``core_set.py`` output."""
     values: dict[Key, list[float]] = {}
     for line in text.splitlines():
-        row = _REP_LINE.fullmatch(line)
+        row = _REP_LINE.fullmatch(line) or _STEPS_LINE.fullmatch(line)
         if not row:
             if _HAS_REP.search(line):
                 msg = f"a repetition line the A/B table cannot read: {line!r}"
@@ -111,15 +115,22 @@ def _change(base: list[float], fix: list[float]) -> str:
     return _fmt(f - b, "+") + pct
 
 
+def _record(d: Path) -> dict[str, Any]:
+    """The run record in ledger directory *d*, whichever harness wrote it."""
+    paths = [p for p in sorted(d.glob("*.json")) if run_all._is_record(p)]
+    if len(paths) != 1:
+        msg = f"{d}: an A/B needs one run record per directory, got {[p.name for p in paths]}"
+        raise SystemExit(msg)
+    return json.loads(paths[0].read_text(encoding="utf-8"))
+
+
 def summarize(dirs: Sequence[Path]) -> str:
     """One Markdown table over every repetition of every run in *dirs*.
 
     The base is the first directory's commit; every directory must be a run of the base
     or of one other commit.
     """
-    records: list[dict[str, Any]] = [
-        json.loads((d / RECORD).read_text(encoding="utf-8")) for d in dirs
-    ]
+    records = [_record(d) for d in dirs]
     shas = list(dict.fromkeys(r["commit"]["sha"] for r in records))
     if len(shas) != 2:
         msg = f"an A/B needs runs of exactly two commits, got {len(shas)}: {shas}"
@@ -127,7 +138,9 @@ def summarize(dirs: Sequence[Path]) -> str:
     base, fix = shas
     by_sha: dict[str, dict[Key, list[float]]] = {base: {}, fix: {}}
     for d, r in zip(dirs, records, strict=True):
-        for key, xs in parse_reps((d / OUT).read_text(encoding="utf-8")).items():
+        for key, xs in parse_reps(
+            (d / r["stdout_path"]).read_text(encoding="utf-8")
+        ).items():
             by_sha[r["commit"]["sha"]].setdefault(key, []).extend(xs)
 
     lines = [

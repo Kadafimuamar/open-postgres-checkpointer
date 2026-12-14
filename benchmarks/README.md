@@ -242,8 +242,11 @@ It then prints one table over every repetition of every run and writes it to the
 `_ab.md`: for each line, arm and metric, the number of repetitions, the median, min..max and
 spread (max - min) of base and of fix, and the change in the median. It lists each run's
 commit, verdict, `dirty`, `contended` and IO peak from its run record. Quote that file, not
-numbers worked out by hand. The table reads the per-repetition lines of `four_arm.py.out`
-(`rep=<n>`), because the cells files are not committed.
+numbers worked out by hand. The table reads each run's output, named by its run record's
+`stdout_path`, because the cells files are not committed: the per-repetition lines of
+`four_arm.py.out` (`rep=<n>`) and the per-arm lines of `core_set.py.out` (`steps=<n>`), so
+`--summarize` also tables `core_set.py` runs. A directory without exactly one run record is
+refused.
 
 ### Detached runs on Coder
 

@@ -35,14 +35,15 @@ def _run_dir(root: Path, name: str, sha: str, turns: list[float]) -> Path:
         "CONC-MEDIAN W-delta  K=1   ours               aput p50 per rep=1.97ms median=1.97ms",
         "LAG  W-delta  K=1   ours               loop lag p50/p95=0.19/1.46ms",
     ]
-    (d / _ab.OUT).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (d / "four_arm.py.out").write_text("\n".join(lines) + "\n", encoding="utf-8")
     record = {
         "commit": {"sha": sha, "short_sha": sha[:7], "dirty": False},
         "verdict": "PASS",
         "host": {"contended": False, "io_full_peak": 0.0},
         "cmd": "uv run python benchmarks/four_arm.py --ks 1",
+        "stdout_path": "four_arm.py.out",
     }
-    (d / _ab.RECORD).write_text(json.dumps(record), encoding="utf-8")
+    (d / "four_arm.py.json").write_text(json.dumps(record), encoding="utf-8")
     return d
 
 
@@ -167,6 +168,60 @@ def test_parse_reads_split_lines() -> None:
 def test_an_unreadable_repetition_line_is_an_error() -> None:
     with pytest.raises(ValueError, match="cannot read"):
         _ab.parse_reps("W-delta  N=400   rep=0 ours")
+
+
+#: Benchmark 9's lines from benchmarks/results/2026-12-14-65f984b-i88b9q1/core_set.py.out,
+#: shortened: an arm's line, then its indented line, which the table skips.
+_B9_LINES = """\
+## 9. Small-value floor — 400 steps
+b9-plain-edge            upstream steps=400   total=     2,727,936 above-empty=     2,482,176 per-table={'checkpoints': 1572864} aput p50/p95=1.47/2.86ms get p50/p95={get}/4.09ms
+    b9-plain-edge upstream: rss growth=0.1MB roundtrip=ok
+"""
+
+
+def _core_set_dir(root: Path, name: str, sha: str, get_p50: float) -> Path:
+    """A ledger directory of one ``core_set.py --benches 9`` run, with its sidecars."""
+    d = root / name
+    d.mkdir()
+    (d / "core_set.py.out").write_text(
+        _B9_LINES.replace("{get}", f"{get_p50:.2f}"), encoding="utf-8"
+    )
+    record = {
+        "commit": {"sha": sha, "short_sha": sha[:7], "dirty": False},
+        "verdict": "PASS",
+        "host": {"contended": False, "io_full_peak": 0.0},
+        "cmd": "uv run python benchmarks/core_set.py --benches 9",
+        "stdout_path": "core_set.py.out",
+        "ts": "2026-01-01T00:00:00+00:00",
+    }
+    (d / "core_set.py.json").write_text(json.dumps(record), encoding="utf-8")
+    for sidecar in ("core_set.py.context.json", "_context.json", "_env.json"):
+        (d / sidecar).write_text("{}", encoding="utf-8")
+    return d
+
+
+def test_table_reads_a_core_set_run(tmp_path: Path) -> None:
+    """``--summarize`` reads each run's own record and output, not four-arm's (#95)."""
+    dirs = [
+        _core_set_dir(tmp_path, "b", "a" * 40, 1.28),
+        _core_set_dir(tmp_path, "f", "b" * 40, 3.98),
+    ]
+    table = _ab.summarize(dirs).splitlines()
+    assert (
+        "| b9-plain-edge steps=400 | upstream | get p50 (ms) | 1 | 1.28 | 1.28..1.28 | 0 "
+        "| 1 | 3.98 | 3.98..3.98 | 0 | +2.7 (+210.9%) |"
+    ) in table
+    assert (
+        "| b9-plain-edge steps=400 | upstream | above-empty | 1 | 2,482,176 |"
+        in "\n".join(table)
+    )
+
+
+def test_a_directory_without_one_run_record_is_refused(tmp_path: Path) -> None:
+    d = _core_set_dir(tmp_path, "b", "a" * 40, 1.0)
+    (d / "core_set.py.json").unlink()
+    with pytest.raises(SystemExit, match="one run record"):
+        _ab.summarize([d, _core_set_dir(tmp_path, "f", "b" * 40, 1.0)])
 
 
 #: A runner that writes a ledger directory and then fails, as run_all.py does on a FAIL.
