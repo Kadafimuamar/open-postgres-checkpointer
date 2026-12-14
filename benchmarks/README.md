@@ -242,7 +242,11 @@ what the result can claim.
 
 It then prints one table over every repetition of every run and writes it to the last run's
 `_ab.md`: for each line, arm and metric, the number of repetitions, the median, min..max and
-spread (max - min) of base and of fix, and the change in the median. It lists the runs in
+spread (max - min) of base and of fix, the change in the median, and a `note` column flagging
+noise-dominated rows (`noise`, when `|change| <= max(base_spread, fix_spread)` with non-zero
+spread) and per-side outlier repetitions (`base outlier` / `fix outlier`, when a side has
+`n >= 3`, median `>= 0.5`, and a repetition at least `2x` from its median on a central timing or
+rate metric). It lists the runs in
 the order they ran (by each run record's `ts`), with each one's commit, verdict, `dirty`,
 `contended` and IO peak from its run record. Quote that file, not numbers worked out by
 hand. The table reads each run's output, named by its run record's `stdout_path`, because
@@ -406,6 +410,10 @@ Rules the ledger enforces:
 - Every record is validated against `results/schema.json` before it is written, and
   `just bench-check` (also a CI step) re-validates every committed run record
   (`<harness>.json`; the gitignored cells files are checked only as they are written).
+  `just bench-check` also scans each run's `.out` repetitions for outlier central timings or
+  rates (`n >= 3`, median `>= 0.5`, at least `2x` from the run's median; exact counts, tail
+  `p95`/`p99` quantiles and RSS are excluded) and prints advisory `WARNING` lines without
+  failing the schema exit code.
 - Runs are append-only. A re-run at the same sha on the same day replaces that directory,
   files of harnesses it did not select included; `--tag` (letters, digits, `.`, `_`, `-`)
   keeps a second reading beside the first.
