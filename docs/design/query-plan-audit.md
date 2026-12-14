@@ -30,7 +30,7 @@ Databases (`measured`, built by the harness):
 
 | Database | Contents |
 |---|---|
-| mixed, analysed and not | 2,005 threads, 18,100 checkpoints: five scenario threads (below) and 2,000 two-checkpoint threads |
+| mixed, analysed and not | 2,005 threads, 18,100 checkpoints: five scenario threads (below) and 2,000 short threads of two graph steps, 6 checkpoints each |
 | one per scenario, analysed and not | that scenario's thread alone |
 
 The scenario threads:

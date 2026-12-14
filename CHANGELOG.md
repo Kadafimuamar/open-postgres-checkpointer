@@ -8,8 +8,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- `aget_delta_channel_history`, `aprune`'s chain walk, `aget_channel_history`, `afork_thread`
-  and `rehydrate` no longer read a whole thread at each step. Their walks and value lookups joined the thread on its id plus a join column. When the
+- `aget_delta_channel_history`, `aget_channel_history`, `afork_thread` and `rehydrate` no longer read a whole thread at each step. Their walks and value lookups joined the thread on its id plus a join column. When the
   planner expected a thread to hold a few rows, it read the thread at every hop, or read it
   once and compared it again at every hop, so a walk did hops times the thread's work. A
   generic plan expects that on any database of many threads; `rehydrate`'s lookups took the
