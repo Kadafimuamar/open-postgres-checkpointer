@@ -264,13 +264,16 @@ async def test_skip_read_probes_the_key(db: str) -> None:
 
 
 _CHAIN = 300
+_SUBGRAPH = 100
 _SMALL_THREADS = 2_000
 
 
 async def _long_thread_among_many(conn: AsyncConnection[Any]) -> None:
     """Thread ``t``: a parent chain of ``_CHAIN`` root checkpoints, each naming its own
-    version of ``m``; every version after the first is a patch against the first."""
-    counts = {"chain": _CHAIN, "small": _SMALL_THREADS}
+    version of ``m``; every version after the first is a patch against the first. In
+    namespace ``sub``, a chain of ``_SUBGRAPH`` checkpoints: only the newest names a root
+    checkpoint on that chain, so a fork reaches the rest by walking up from it."""
+    counts = {"chain": _CHAIN, "sub": _SUBGRAPH, "small": _SMALL_THREADS}
     await conn.execute(
         """
         CREATE TEMP TABLE rows_of AS
@@ -308,6 +311,20 @@ async def _long_thread_among_many(conn: AsyncConnection[Any]) -> None:
         """,
         counts,
     )
+    await conn.execute(
+        """
+        INSERT INTO checkpoints (thread_id, checkpoint_ns, checkpoint_id,
+                                 parent_checkpoint_id, checkpoint, metadata)
+        SELECT 't', 'sub', lpad(i::text, 6, '0'),
+               CASE WHEN i > 1 THEN lpad((i - 1)::text, 6, '0') END,
+               jsonb_build_object('v', 4, 'channel_values', '{}'::jsonb,
+                   'channel_versions', '{}'::jsonb),
+               jsonb_build_object('parents', jsonb_build_object('',
+                   CASE WHEN i = %(sub)s THEN lpad(%(chain)s::text, 6, '0') ELSE 'x' END))
+        FROM generate_series(1, %(sub)s) i
+        """,
+        counts,
+    )
     await conn.execute("VACUUM ANALYZE")
 
 
@@ -331,6 +348,13 @@ async def _long_thread_among_many(conn: AsyncConnection[Any]) -> None:
             },
             "checkpoints",
             id="CHANNEL_HISTORY_BY_ID_SQL",
+        ),
+        pytest.param(
+            _sql.DELTA_HISTORY_LATEST_SQL,
+            # no checkpoint holds `zz`, so the walk climbs the whole chain
+            {"thread_id": "t", "checkpoint_ns": "", "channels": ["zz"]},
+            "checkpoints",
+            id="DELTA_HISTORY_LATEST_SQL",
         ),
         pytest.param(
             ext_sql.FORK_THREAD_SQL,
@@ -358,9 +382,9 @@ async def test_per_row_lookups_probe_the_key_on_a_long_thread_among_many(
     args: dict[LiteralString, Any],
     relation: str,
 ) -> None:
-    """A walk's hop, or a patch's own and base rows, is one primary-key probe. A generic
-    plan that guesses the thread at two rows otherwise probes by thread and filters, and
-    reads the whole thread at every hop or patch: rows read grow with its square."""
+    """A walk's hop, or a patch's own and base rows, is one primary-key probe. A plan that
+    guesses the thread at two rows otherwise reads the whole thread at every hop or patch,
+    by a scan or by a join filter over it once materialized: work grows with its square."""
     async with await AsyncConnection.connect(db, autocommit=True) as conn:
         await _long_thread_among_many(conn)
         prepared = text
@@ -378,10 +402,18 @@ async def test_per_row_lookups_probe_the_key_on_a_long_thread_among_many(
             )
             row = await cur.fetchone()
     assert row is not None
-    read = rows_read(row[0][0]["Plan"], relation)
+    plan = row[0][0]["Plan"]
+    read = rows_read(plan, relation) + _join_filter_removed(plan)
 
-    # linear in the chain: a fork also reads the thread to select and count it
-    assert read <= 5 * _CHAIN, f"{relation}: {read} rows read for {_CHAIN} hops"
+    # linear in the thread: a fork also reads the whole thread to select and count it
+    thread = _CHAIN + _SUBGRAPH
+    assert read <= 5 * thread, f"{relation}: {read} rows read, thread of {thread}"
+
+
+def _join_filter_removed(plan: dict[str, Any]) -> int:
+    """Rows the plan's join filters compared and dropped, over all their loops."""
+    own = plan.get("Rows Removed by Join Filter", 0) * plan.get("Actual Loops", 1)
+    return own + sum(_join_filter_removed(p) for p in plan.get("Plans", []))
 
 
 def _record_reads(

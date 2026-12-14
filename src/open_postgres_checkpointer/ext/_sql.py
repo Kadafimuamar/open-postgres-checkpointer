@@ -160,9 +160,13 @@ sub_walk(checkpoint_ns, checkpoint_id, parent_checkpoint_id) AS (
     -- and each one's own ancestors in its namespace: a DeltaChannel replays from them
     SELECT c.checkpoint_ns, c.checkpoint_id, c.parent_checkpoint_id
     FROM sub_walk w
-    JOIN checkpoints c
-      ON c.thread_id = %(source)s AND c.checkpoint_ns = w.checkpoint_ns
-     AND c.checkpoint_id = w.parent_checkpoint_id
+    -- a primary-key probe per hop, as in `root_walk`
+    CROSS JOIN LATERAL (
+        SELECT checkpoint_ns, checkpoint_id, parent_checkpoint_id FROM checkpoints
+        WHERE thread_id = %(source)s AND checkpoint_ns = w.checkpoint_ns
+          AND checkpoint_id = w.parent_checkpoint_id
+        LIMIT 1
+    ) c
 ),
 sub_ids AS MATERIALIZED (
     SELECT checkpoint_ns, checkpoint_id FROM sub_walk

@@ -728,12 +728,18 @@ WITH RECURSIVE walk(checkpoint_ns, depth, checkpoint_id, parent_checkpoint_id, a
            w.remaining, ARRAY(SELECT ch FROM unnest(w.remaining) ch WHERE NOT {seeded}),
            w.target
     FROM walk w
-    JOIN checkpoints c
-      ON c.thread_id = %(thread_id)s AND c.checkpoint_ns = w.checkpoint_ns
-     AND c.checkpoint_id = w.parent_checkpoint_id
-     -- upstream's walk pages downwards from the target, so it never reaches a newer
-     -- ancestor (an overwritten checkpoint can name one as its parent)
-     AND c.checkpoint_id <= w.target
+    -- a primary-key probe per hop: a generic plan that guesses a thread at a few rows
+    -- otherwise materializes the whole thread once and join-filters it at every hop
+    CROSS JOIN LATERAL (
+        SELECT checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint
+        FROM checkpoints
+        WHERE thread_id = %(thread_id)s AND checkpoint_ns = w.checkpoint_ns
+          AND checkpoint_id = w.parent_checkpoint_id
+          -- upstream's walk pages downwards from the target, so it never reaches a newer
+          -- ancestor (an overwritten checkpoint can name one as its parent)
+          AND checkpoint_id <= w.target
+        LIMIT 1
+    ) c
     WHERE cardinality(w.remaining) > 0
       -- ends a looping chain without scanning the thread's checkpoints on normal walks
       -- (default DeltaChannel snapshot frequency is 100); uncorrelated, so evaluated at
