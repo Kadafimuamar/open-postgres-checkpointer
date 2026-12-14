@@ -104,3 +104,4 @@ record three earlier decisions that had no number. The design and its current st
 | [0046](0046-migration-statement-timeout.md) | Clear and restore `statement_timeout` during migrations | Accepted |
 | [0047](0047-fence-aput-writes.md) | Fence `aput_writes` with a per-read claim | Accepted |
 | [0048](0048-k32-concurrency-bar.md) | The K=32 concurrency bar compares with upstream | Accepted |
+| [0049](0049-small-pending-writes-on-the-event-loop.md) | Small pending writes serialize and compress on the event loop | Accepted |

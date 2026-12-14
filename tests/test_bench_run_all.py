@@ -783,3 +783,109 @@ def test_check_baseline_keeps_a_good_run_over_a_later_contended_one(
     )
     assert run_all.check_baseline([late, *dirs]) == 0
     assert f"{late.name}: not judged" in capsys.readouterr().out
+
+
+def _valid_ledger_run(
+    root: Path, name: str, out_text: str, harness: str = "four_arm.py"
+) -> Path:
+    """Create a schema-valid ledger run directory with *out_text*."""
+    run_dir = root / name
+    run_dir.mkdir(parents=True)
+    out_name = f"{harness}.out"
+    (run_dir / out_name).write_text(out_text, encoding="utf-8")
+    record = {
+        "kind": "run",
+        "harness": harness,
+        "exit_code": 0,
+        "timed_out": False,
+        "duration_s": 1.0,
+        "cmd": f"uv run python benchmarks/{harness}",
+        "verdict": "PASS",
+        "failure": "",
+        "stdout_path": out_name,
+        "cells": 0,
+        "checkpoints": None,
+        "server": _context()["server"],
+        "host": _host(),
+        "versions": _context()["versions"],
+        "commit": _context()["commit"],
+        "ts": "2026-01-01T00:00:00+00:00",
+    }
+    (run_dir / f"{harness}.json").write_text(json.dumps(record), encoding="utf-8")
+    return run_dir
+
+
+def test_validate_ledger_clean_run_produces_no_outlier_warnings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = [
+        "CONC W-delta  K=1   rep=0 ours               turns/s=    40.0 aput p50/p95=2.00/4.00ms puts=300 rss growth=1.0MB",
+        "CONC W-delta  K=1   rep=1 ours               turns/s=    41.2 aput p50/p95=2.10/4.20ms puts=300 rss growth=1.2MB",
+        "CONC W-delta  K=1   rep=2 ours               turns/s=    39.8 aput p50/p95=1.95/3.90ms puts=300 rss growth=1.1MB",
+        "     split W-delta K=1 rep=0 ours: pool_wait p50/p95=0.01/0.02ms",
+        "     split W-delta K=1 rep=1 ours: pool_wait p50/p95=0.01/0.02ms",
+        "     split W-delta K=1 rep=2 ours: pool_wait p50/p95=0.04/0.08ms",
+    ]
+    results = tmp_path / "results"
+    _valid_ledger_run(results, "2026-01-01-abc1234-clean", "\n".join(lines) + "\n")
+
+    assert run_all.validate_ledger(results) == 0
+    out = capsys.readouterr().out
+    assert "WARNING" not in out
+    assert "0 outlier warning(s)" in out
+
+
+def test_validate_ledger_warns_on_injected_outlier_repetition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An injected 2x+ outlier on a central timing or rate prints a WARNING naming the
+    run and cell (exit 0); exact counts, sub-0.5 medians, p95 tails, and RSS are ignored."""
+    lines = [
+        "CONC W-delta  K=1   rep=0 ours               turns/s=    40.0 aput p50/p95=2.00/4.00ms puts=300 rss growth=1.0MB",
+        "CONC W-delta  K=1   rep=1 ours               turns/s=    41.0 aput p50/p95=2.10/4.10ms puts=300 rss growth=1.0MB",
+        "CONC W-delta  K=1   rep=2 ours               turns/s=    15.0 aput p50/p95=6.00/12.00ms puts=900 rss growth=5.0MB",
+        "     split W-delta K=1 rep=0 ours: pool_wait p50/p95=0.01/0.02ms",
+        "     split W-delta K=1 rep=1 ours: pool_wait p50/p95=0.01/0.02ms",
+        "     split W-delta K=1 rep=2 ours: pool_wait p50/p95=0.05/0.09ms",
+    ]
+    results = tmp_path / "results"
+    _valid_ledger_run(results, "2026-01-01-abc1234-noisy", "\n".join(lines) + "\n")
+
+    assert run_all.validate_ledger(results) == 0
+    out = capsys.readouterr().out
+    assert "WARNING results/2026-01-01-abc1234-noisy/four_arm.py.out:" in out
+    assert "CONC W-delta K=1 | ours | turns/s" in out
+    assert "CONC W-delta K=1 | ours | aput p50 (ms)" in out
+    assert "puts" not in out
+    assert "pool_wait" not in out
+    assert "aput p95" not in out
+    assert "rss growth" not in out
+    assert "2 outlier warning(s) in 1 run(s)" in out
+
+
+def test_validate_ledger_skips_unparseable_lines_without_hiding_outliers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unrecognized line (e.g. list_index.py's FANOUT) or duplicate-metric line is
+    skipped without failing validation or hiding outliers on valid lines in the same file."""
+    lines = [
+        "CONC W-delta  K=1   rep=0 ours               turns/s=    40.0",
+        "CONC W-delta  K=1   rep=1 ours               turns/s=    41.0",
+        "CONC W-delta  K=1   rep=2 ours               turns/s=    15.0",
+        "FANOUT rep=0 upstream aput p50/p95=83.36/130.69ms",
+        "b6-plain-elephant upstream steps=1000 max=100 max=200",
+    ]
+    results = tmp_path / "results"
+    _valid_ledger_run(
+        results,
+        "2026-01-01-abc1234-list",
+        "\n".join(lines) + "\n",
+        harness="list_index.py",
+    )
+
+    assert run_all.validate_ledger(results) == 0
+    out = capsys.readouterr().out
+    assert "0 violation(s)" in out
+    assert "WARNING results/2026-01-01-abc1234-list/list_index.py.out:" in out
+    assert "CONC W-delta K=1 | ours | turns/s" in out
+    assert "1 outlier warning(s) in 1 run(s)" in out

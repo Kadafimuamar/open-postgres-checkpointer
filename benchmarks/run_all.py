@@ -31,10 +31,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -405,11 +407,121 @@ def run_records(d: Path) -> list[dict[str, Any]]:
     ]
 
 
+#: One repetition's line: ``[<prefix> ]<workload> N=|K=<n> rep=<r> <arm>[:] <metrics>``.
+#: After ``<arm>:`` (op and ``split`` lines) the metrics are the rest of the line; without
+#: the colon the first metric is one word, which ends a two-word arm (``upstream pipeline``).
+_REP_LINE = re.compile(
+    r"\s*(?P<prefix>(?:\S+ )?)(?P<workload>W-\S+)\s+(?P<size>[NK]=\d+)\s+rep=\d+\s+"
+    r"(?P<arm>[^=:]+?)(?::\s+|\s+(?=[^\s=]+=))(?P<metrics>.*)"
+)
+#: A line naming one repetition. Aggregates (``SUMMARY``, ``LAG``, ``CONC-MEDIAN``'s
+#: ``per rep=1.97, ...``) have none; one that ``_REP_LINE`` cannot read is an error.
+_HAS_REP = re.compile(r"(?<!\S)rep=\d+\s")
+#: ``core_set.py``'s line, one per arm and point of a run: ``<workload> <arm> steps=<n> <metrics>``.
+_STEPS_LINE = re.compile(
+    r"(?P<workload>\S+)\s+(?P<arm>\S+)\s+(?P<size>steps=\d+)\s+(?P<metrics>.*)"
+)
+#: A line naming one ``core_set.py`` point; one ``_STEPS_LINE`` cannot read is an error.
+_HAS_STEPS = re.compile(r"(?<!\S)steps=\d+(?!\S)")
+_NUM = r"-?[\d,]+(?:\.\d+)?"
+#: ``name=value[unit]`` or ``name p50/p95=a/b[unit]``; a quoted or non-numeric value
+#: (``toast='pglz'``, ``roundtrip=ok(...)``) does not match.
+_METRIC = re.compile(
+    rf"(?P<name>[A-Za-z_][\w/() -]*?)=\s*(?P<a>{_NUM})(?:/(?P<b>{_NUM}))?(?P<unit>[A-Za-z%]*)"
+)
+
+Key = tuple[str, str, str]  # (where, arm, metric)
+
+
+def parse_reps(text: str, *, strict: bool = True) -> dict[Key, list[float]]:
+    """Every repetition's value of each (where, arm, metric) in a ``four_arm.py`` or
+    ``core_set.py`` output.
+
+    When *strict* is ``False``, unrecognized repetition lines or lines with malformed
+    or duplicate metrics are skipped rather than raising :class:`ValueError`.
+    """
+    values: dict[Key, list[float]] = {}
+    for line in text.splitlines():
+        row = _REP_LINE.fullmatch(line) or _STEPS_LINE.fullmatch(line)
+        if not row:
+            if strict and (_HAS_REP.search(line) or _HAS_STEPS.search(line)):
+                msg = f"a repetition line the A/B table cannot read: {line!r}"
+                raise ValueError(msg)
+            continue
+        where = f"{row.groupdict().get('prefix') or ''}{row['workload']} {row['size']}"
+        arm = row["arm"].strip()
+        # One line is one repetition: a label it names twice would pool two values.
+        line_entries: list[tuple[str, float]] = []
+        seen: set[str] = set()
+        bad_line = False
+        for m in _METRIC.finditer(row["metrics"]):
+            name = m["name"].strip()
+            pairs = [(name, m["a"])]
+            if m["b"] is not None:
+                if "p50/p95" not in name:
+                    if strict:
+                        msg = f"a value pair that is not p50/p95 in {line!r}"
+                        raise ValueError(msg)
+                    bad_line = True
+                    break
+                pairs = [
+                    (name.replace("p50/p95", "p50"), m["a"]),
+                    (name.replace("p50/p95", "p95"), m["b"]),
+                ]
+            for metric, value in pairs:
+                label = f"{metric} ({m['unit']})" if m["unit"] else metric
+                if label in seen:
+                    if strict:
+                        msg = f"metric {label!r} named twice in {line!r}"
+                        raise ValueError(msg)
+                    bad_line = True
+                    break
+                seen.add(label)
+                line_entries.append((label, float(value.replace(",", ""))))
+            if bad_line:
+                break
+        if bad_line:
+            continue
+        for label, num in line_entries:
+            values.setdefault((where, arm, label), []).append(num)
+    return values
+
+
+def _fmt_num(x: float) -> str:
+    return f"{x:.3f}".rstrip("0").rstrip(".")
+
+
+def find_outlier_warnings(out_path: Path, where: str) -> list[str]:
+    """Return a warning message for each cell in *out_path* with an outlier repetition."""
+    if not out_path.is_file():
+        return []
+    reps = parse_reps(out_path.read_text(encoding="utf-8"), strict=False)
+    warnings: list[str] = []
+    for (line_where, arm, metric), xs in reps.items():
+        if not _stats.is_outlier_metric(metric):
+            continue
+        flagged = _stats.repetition_outliers(xs)
+        if not flagged:
+            continue
+        med = statistics.median(xs)
+        worst_idx, worst_val, worst_ratio = max(flagged, key=lambda item: item[2])
+        ratio_s = "inf" if math.isinf(worst_ratio) else f"{worst_ratio:.2f}x"
+        reps_s = ", ".join(_fmt_num(x) for x in xs)
+        warnings.append(
+            f"{where}: outlier repetition in {line_where} | {arm} | {metric}: "
+            f"rep[{worst_idx}]={_fmt_num(worst_val)} (median {_fmt_num(med)}, {ratio_s}; "
+            f"reps=[{reps_s}])"
+        )
+    return warnings
+
+
 def validate_ledger(root: Path) -> int:
     """Validate every committed run record under *root*.  Returns a process exit code."""
     schema = load_schema()
     checked = 0
     problems: list[str] = []
+    outlier_warnings: list[str] = []
+    outlier_runs = 0
     # Only run records (`h.py.json`, and a split run's `core_set.py.b1.json`).
     # `_env.json`, `_context.json`, `*.context.json` and `schema.json` are sidecars,
     # not records, and `*.cells.jsonl` is gitignored raw data, validated as it is
@@ -432,12 +544,24 @@ def validate_ledger(root: Path) -> int:
             validate_record(record, schema)
         except SchemaViolation as err:
             problems.append(f"{where}: {err}")
+            continue
+        if record.get("kind") == "run":
+            out_path = path.parent / record["stdout_path"]
+            out_where = out_path.relative_to(root.parent).as_posix()
+            run_warnings = find_outlier_warnings(out_path, out_where)
+            if run_warnings:
+                outlier_runs += 1
+                outlier_warnings.extend(run_warnings)
 
     for problem in problems:
         sys.stdout.write(f"INVALID {problem}\n")
+    for warning in outlier_warnings:
+        sys.stdout.write(f"WARNING {warning}\n")
+    runs_note = f" in {outlier_runs} run(s)" if outlier_runs else ""
     sys.stdout.write(
         f"# ledger: {checked} record(s) checked against {SCHEMA_PATH.name}, "
-        f"{len(problems)} violation(s)\n"
+        f"{len(problems)} violation(s), {len(outlier_warnings)} outlier warning(s)"
+        f"{runs_note}\n"
     )
     return 1 if problems else 0
 

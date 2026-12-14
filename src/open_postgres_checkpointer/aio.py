@@ -66,7 +66,9 @@ Rules a change must keep
 4. No lock in the saver: LangGraph sends one run's puts in order, and two runs on one thread
    meet the fence inside the database.
 5. Serializing, compressing, patching and decoding run on the saver's one codec thread
-   (``_on_codec_thread``), never on the event loop. The bulk ``ext/`` reads
+   (``_on_codec_thread``), never on the event loop. One exception (ADR-0049):
+   ``aput_writes`` serializes on the event loop and compresses there
+   too when its writes total at most ``_INLINE_WRITES_BYTES``. The bulk ``ext/`` reads
    (``aexport_thread``, ``aget_latest_tuples``, ``aget_channel_history``) decode on
    ``asyncio.to_thread`` instead, so they do not hold up live puts and reads.
 
@@ -148,6 +150,10 @@ _log = logging.getLogger(__name__)
 
 # Rows read per `alist` round trip; also bounds the values one page holds in memory.
 _LIST_PAGE_SIZE = 100
+
+# An `aput_writes` whose writes serialize to at most this many bytes in all compresses
+# them on the event loop: the codec-thread hop costs more than the work (ADR-0049).
+_INLINE_WRITES_BYTES: Final = 64 * 1024
 
 
 #: The default bound on base bytes held per saver, counted as the serde's bytes of each base.
@@ -364,9 +370,11 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
     held in memory (and fetched on a cache miss) to patch against; ``0`` disables both
     base caching and patching while still compressing full copies and pending writes.
 
-    In the saver's own methods, serializing stored values and writes, compressing, patching
+    In the saver's own methods, serializing stored values, compressing, patching
     and decoding them run on one thread per saver, never on the event loop, so zstd's large, short-lived buffers
-    come from one allocator arena instead of one per worker thread. The checkpoint's
+    come from one allocator arena instead of one per worker thread. Pending writes
+    serialize on the event loop, and a call's small writes compress there
+    too ([ADR-0049](adr/0049-small-pending-writes-on-the-event-loop.md)). The checkpoint's
     inline JSON (primitive channel values of any size stay there) and its metadata are
     encoded and decoded by psycopg on the event loop, as upstream's are. glibc may still keep freed buffers
     in the process; an operator who needs the resident size close to the cache bound can
@@ -1034,19 +1042,25 @@ class AsyncOpenPostgresCheckpointer(BaseCheckpointSaver[str]):
         full_copies = self._full_copies
         patch_config = self.patch_config
 
-        def dump() -> tuple[list[tuple[str, bytes]], list[_patch.Encoded]]:
-            """Each write in upstream's exact form, and in the form to write now."""
-            dumped = [self.serde.dumps_typed(v) for _, v in by_idx.values()]
+        # Each write in upstream's exact form, serialized on the event loop;
+        # only compressing a large call's writes goes to the codec thread (ADR-0049).
+        dumped = [self.serde.dumps_typed(v) for _, v in by_idx.values()]
+
+        def encode() -> list[_patch.Encoded]:
+            """Each write in the form to write now."""
             if full_copies:
-                return dumped, [_patch.Encoded(t, raw, None) for t, raw in dumped]
+                return [_patch.Encoded(t, raw, None) for t, raw in dumped]
             # A write has no base, so it is never a patch: compressed as a full copy when
             # that is smaller. The version only matters against a base.
-            return dumped, [
+            return [
                 _patch.encode(t, raw, None, version="", config=patch_config)
                 for t, raw in dumped
             ]
 
-        dumped, encoded = await self._on_codec_thread(dump)
+        if full_copies or sum(len(raw) for _, raw in dumped) <= _INLINE_WRITES_BYTES:
+            encoded = encode()
+        else:
+            encoded = await self._on_codec_thread(encode)
         configurable = config.get("configurable", {})
         thread_id: str = configurable["thread_id"]
         token = _head_token(configurable, thread_id)

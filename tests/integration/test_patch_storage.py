@@ -27,6 +27,7 @@ from langgraph.graph import START, StateGraph
 from langgraph.types import Command, Send, interrupt
 
 from open_postgres_checkpointer import AsyncOpenPostgresCheckpointer, _patch, _sql
+from open_postgres_checkpointer.aio import _INLINE_WRITES_BYTES
 from open_postgres_checkpointer.ext import aexport_thread, aimport_thread
 from open_postgres_checkpointer.rehydrate import rehydrate
 
@@ -396,6 +397,39 @@ async def test_a_read_of_a_missing_thread_never_waits_for_the_codec_thread(
     assert await ours.aget_tuple(config("nobody")) is None
     assert [t async for t in ours.alist(config("nobody"))] == []
     assert calls == []
+
+
+async def test_small_pending_writes_compress_on_the_loop_and_large_ones_hop(
+    db: str,
+    ours: AsyncOpenPostgresCheckpointer,
+    ours_full: AsyncOpenPostgresCheckpointer,
+    codec_hops: Callable[[AsyncOpenPostgresCheckpointer], list[Any]],
+) -> None:
+    """ADR-0049: the hop costs more than compressing a small call's writes."""
+    last = await grow(ours, "t", 1)
+    hops = codec_hops(ours)
+
+    await ours.aput_writes(last, [("m", messages(10))], "small")
+    assert hops == []
+
+    # A call whose individual writes each sit below the threshold still hops when their
+    # combined serialized bytes exceed _INLINE_WRITES_BYTES.
+    half_plus = "x" * (_INLINE_WRITES_BYTES // 2 + 1)
+    await ours.aput_writes(last, [("a", half_plus), ("b", half_plus)], "combined")
+    assert len(hops) == 1
+
+    await ours.aput_writes(last, [("m", "x" * _INLINE_WRITES_BYTES)], "large")
+    assert len(hops) == 2
+    assert await _write_types(db, "t") == [FULL_TYPE] * 4
+
+    # Full-copies mode compresses nothing, so even a >64 KiB write never hops.
+    full_last = await grow(ours_full, "t-full", 1)
+    full_hops = codec_hops(ours_full)
+    await ours_full.aput_writes(
+        full_last, [("m", "x" * _INLINE_WRITES_BYTES)], "large-full"
+    )
+    assert full_hops == []
+    assert await _write_types(db, "t-full") == ["msgpack"]
 
 
 async def test_internal_dunder_channel_is_never_fetched_cached_or_patched(

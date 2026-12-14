@@ -18,6 +18,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `aput_writes` now serializes pending writes on the event loop and compresses them there when a
+  call's serialized writes total at most 64 KiB; larger calls still compress on the codec thread
+  ([ADR-0049](docs/adr/0049-small-pending-writes-on-the-event-loop.md)). Across two swapped-order
+  four-arm A/B pairs on two quiet 16-CPU Coder nodes (`n=6` reps per side), `aput_writes` wall p50
+  fell 41.6 % on `W-delta` (2.69 → 1.57 ms) and 44.3 % on `W-graph` (3.58 → 2.00 ms),
+  `CONC W-delta K=1` `ours-core` rose 32.1 % (52.95 → 69.95 turns/s; `ours` 54.65 → 60.15 turns/s,
+  overlapping spreads), `CONC W-delta K=8` `ours` was 121.05 → 123.70 turns/s (+2.2 %),
+  `CONC W-graph K=32` `ours` rose 6.3 % (133.8 → 142.25 turns/s, `aput` p50 50.20 → 39.73 ms), and
+  `LAG W-delta K=8` `ours` loop lag p50/p95 was 1.95–2.01 / 7.70–7.89 ms (base 1.49–1.98 /
+  6.23–7.22 ms). Stored rows and disk are unchanged (#47).
 - `opc-calibrate` spreads `--max-bytes` across the selected threads instead of letting the first
   long thread spend the whole cap and skip the rest, and redistributes any unused budget from
   smaller threads to earlier cut threads so a corpus that fits under `--max-bytes` is read whole

@@ -15,7 +15,6 @@ directory's commit is the base.
 from __future__ import annotations
 
 import argparse
-import re
 import shutil
 import statistics
 import subprocess
@@ -25,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import _stats
 import run_all
 
 if TYPE_CHECKING:
@@ -34,68 +34,8 @@ HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 TABLE = "_ab.md"
 
-#: One repetition's line: ``[<prefix> ]<workload> N=|K=<n> rep=<r> <arm>[:] <metrics>``.
-#: After ``<arm>:`` (op and ``split`` lines) the metrics are the rest of the line; without
-#: the colon the first metric is one word, which ends a two-word arm (``upstream pipeline``).
-_REP_LINE = re.compile(
-    r"\s*(?P<prefix>(?:\S+ )?)(?P<workload>W-\S+)\s+(?P<size>[NK]=\d+)\s+rep=\d+\s+"
-    r"(?P<arm>[^=:]+?)(?::\s+|\s+(?=[^\s=]+=))(?P<metrics>.*)"
-)
-#: A line naming one repetition. Aggregates (``SUMMARY``, ``LAG``, ``CONC-MEDIAN``'s
-#: ``per rep=1.97, ...``) have none; one that ``_REP_LINE`` cannot read is an error.
-_HAS_REP = re.compile(r"(?<!\S)rep=\d+\s")
-#: ``core_set.py``'s line, one per arm and point of a run: ``<workload> <arm> steps=<n> <metrics>``.
-_STEPS_LINE = re.compile(
-    r"(?P<workload>\S+)\s+(?P<arm>\S+)\s+(?P<size>steps=\d+)\s+(?P<metrics>.*)"
-)
-#: A line naming one ``core_set.py`` point; one ``_STEPS_LINE`` cannot read is an error.
-_HAS_STEPS = re.compile(r"(?<!\S)steps=\d+(?!\S)")
-_NUM = r"-?[\d,]+(?:\.\d+)?"
-#: ``name=value[unit]`` or ``name p50/p95=a/b[unit]``; a quoted or non-numeric value
-#: (``toast='pglz'``, ``roundtrip=ok(...)``) does not match.
-_METRIC = re.compile(
-    rf"(?P<name>[A-Za-z_][\w/() -]*?)=\s*(?P<a>{_NUM})(?:/(?P<b>{_NUM}))?(?P<unit>[A-Za-z%]*)"
-)
-
-Key = tuple[str, str, str]  # (where, arm, metric)
-
-
-def parse_reps(text: str) -> dict[Key, list[float]]:
-    """Every repetition's value of each (where, arm, metric) in a ``four_arm.py`` or
-    ``core_set.py`` output."""
-    values: dict[Key, list[float]] = {}
-    for line in text.splitlines():
-        row = _REP_LINE.fullmatch(line) or _STEPS_LINE.fullmatch(line)
-        if not row:
-            if _HAS_REP.search(line) or _HAS_STEPS.search(line):
-                msg = f"a repetition line the A/B table cannot read: {line!r}"
-                raise ValueError(msg)
-            continue
-        where = f"{row.groupdict().get('prefix') or ''}{row['workload']} {row['size']}"
-        arm = row["arm"].strip()
-        # One line is one repetition: a label it names twice would pool two values.
-        seen: set[str] = set()
-        for m in _METRIC.finditer(row["metrics"]):
-            name = m["name"].strip()
-            pairs = [(name, m["a"])]
-            if m["b"] is not None:
-                if "p50/p95" not in name:
-                    msg = f"a value pair that is not p50/p95 in {line!r}"
-                    raise ValueError(msg)
-                pairs = [
-                    (name.replace("p50/p95", "p50"), m["a"]),
-                    (name.replace("p50/p95", "p95"), m["b"]),
-                ]
-            for metric, value in pairs:
-                label = f"{metric} ({m['unit']})" if m["unit"] else metric
-                if label in seen:
-                    msg = f"metric {label!r} named twice in {line!r}"
-                    raise ValueError(msg)
-                seen.add(label)
-                values.setdefault((where, arm, label), []).append(
-                    float(value.replace(",", ""))
-                )
-    return values
+Key = run_all.Key
+parse_reps = run_all.parse_reps
 
 
 def _fmt(x: float, sign: str = "") -> str:
@@ -121,6 +61,24 @@ def _change(base: list[float], fix: list[float]) -> str:
     b, f = statistics.median(base), statistics.median(fix)
     pct = f" ({(f - b) / b * 100:+.1f}%)" if b else ""
     return _fmt(f - b, "+") + pct
+
+
+def _row_flags(
+    metric: str, base: list[float], fix: list[float]
+) -> tuple[bool, bool, str]:
+    """Return ``(noise_dominated, has_outlier, note_cell)`` for one A/B row."""
+    noise = _stats.is_noise_dominated(base, fix)
+    outliers = (
+        [
+            f"{side} outlier"
+            for side, xs in (("base", base), ("fix", fix))
+            if _stats.repetition_outliers(xs)
+        ]
+        if _stats.is_outlier_metric(metric)
+        else []
+    )
+    flags = (["noise"] if noise else []) + outliers
+    return noise, bool(outliers), ", ".join(flags) or "-"
 
 
 def _record(d: Path) -> dict[str, Any]:
@@ -166,16 +124,34 @@ def summarize(dirs: Sequence[Path]) -> str:
     lines += [
         "",
         "Every repetition of every run: n, median, min..max and spread (max - min) per"
-        " side; change is the fix median minus the base median.",
+        " side; change is the fix median minus the base median; note flags `noise`"
+        " (|change| <= max spread, when spread > 0) and `base outlier` / `fix outlier`"
+        " (n >= 3, median >= 0.5, >= 2x from the side's median on a central timing or"
+        " rate metric).",
         "",
         "| where | arm | metric | base n | base median | base min..max | base spread"
-        " | fix n | fix median | fix min..max | fix spread | change |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        " | fix n | fix median | fix min..max | fix spread | change | note |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
+    compared = 0
+    noise_rows = 0
+    outlier_rows = 0
     for key in dict.fromkeys([*by_sha[base], *by_sha[fix]]):
         b, f = by_sha[base].get(key, []), by_sha[fix].get(key, [])
-        cells = [*key, *_side(b), *_side(f), _change(b, f)]
+        noise, has_outlier, note = _row_flags(key[2], b, f)
+        if b and f:
+            compared += 1
+        if noise:
+            noise_rows += 1
+        if has_outlier:
+            outlier_rows += 1
+        cells = [*key, *_side(b), *_side(f), _change(b, f), note]
         lines.append("| " + " | ".join(cells) + " |")
+    lines += [
+        "",
+        f"Summary: {compared} compared row(s) ({noise_rows} noise-dominated); "
+        f"{outlier_rows} row(s) with outlier repetition(s).",
+    ]
     return "\n".join(lines) + "\n"
 
 

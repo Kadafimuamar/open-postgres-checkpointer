@@ -40,6 +40,13 @@ MIN_LATENCY_SAMPLES = 10
 #: Significance level for :func:`compare`.
 ALPHA = 0.05
 
+#: Repetition outlier-detection floors: at least three repetitions, a median of at least
+#: 0.5 (skipping zero and sub-half-ms timer jitter), and a symmetric ratio of at least 2x.
+MIN_OUTLIER_REPS = 3
+MIN_OUTLIER_MEDIAN = 0.5
+OUTLIER_RATIO = 2.0
+_RATE_METRICS = frozenset({"turns/s", "threads/s", "rows/s"})
+
 #: The environment variables ``run_all.py`` sets to collect cells from a harness:
 #: where to append them, and where the run's facts (server, host, versions,
 #: commit) were written.  Unset => the harness emits nothing, which
@@ -201,6 +208,43 @@ def compare(a: Sequence[float], b: Sequence[float], *, alpha: float = ALPHA) -> 
         return "differs (median 0)"
     ratio = ma / mb
     return f"{ratio:.2f}x slower" if ratio >= 1 else f"{1 / ratio:.2f}x faster"
+
+
+def is_outlier_metric(metric: str) -> bool:
+    """True for central timing or throughput metrics (excludes tail quantiles, counts, RSS)."""
+    is_perf = metric.endswith((" (ms)", " (s)")) or metric in _RATE_METRICS
+    return is_perf and "p95" not in metric and "p99" not in metric
+
+
+def repetition_outliers(samples: Sequence[float]) -> list[tuple[int, float, float]]:
+    """Return ``(index, value, ratio_to_median)`` for every outlier repetition.
+
+    Needs at least :data:`MIN_OUTLIER_REPS` repetitions and a median of at least
+    :data:`MIN_OUTLIER_MEDIAN`. Flags repetitions at least :data:`OUTLIER_RATIO`
+    above or below the median (or non-positive against a positive median).
+    """
+    if len(samples) < MIN_OUTLIER_REPS:
+        return []
+    med = statistics.median(samples)
+    if med < MIN_OUTLIER_MEDIAN:
+        return []
+    flagged: list[tuple[int, float, float]] = []
+    for idx, x in enumerate(samples):
+        ratio = float("inf") if x <= 0 else max(x / med, med / x)
+        if ratio >= OUTLIER_RATIO:
+            flagged.append((idx, float(x), ratio))
+    return flagged
+
+
+def is_noise_dominated(base: Sequence[float], fix: Sequence[float]) -> bool:
+    """True when ``|median(fix) - median(base)| <= max(base_spread, fix_spread)``
+    with non-zero spread."""
+    if not base or not fix:
+        return False
+    spread = max(max(base) - min(base), max(fix) - min(fix))
+    if spread <= 0:
+        return False
+    return abs(statistics.median(fix) - statistics.median(base)) <= spread
 
 
 def _cell(
