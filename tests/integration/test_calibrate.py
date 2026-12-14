@@ -212,6 +212,33 @@ async def test_calibrate_writes_past_an_exactly_spent_budget_are_truncated(
     assert capped.corpus.truncated_by_bytes is True
 
 
+async def test_calibrate_capped_sample_still_counts_pending_writes(db: str) -> None:
+    """A thread whose blobs alone exceed ``max_bytes`` still has writes in the sample."""
+    tid = "opc-blob-heavy"
+    cfg: RunnableConfig = {"configurable": {"thread_id": tid}}
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        app = _long_reply_graph().compile(checkpointer=saver)
+        for turn in range(20):
+            await app.ainvoke(
+                {"messages": [{"role": "user", "content": f"turn-{turn} hello"}]}, cfg
+            )
+        latest = await saver.aget_tuple(cfg)
+        assert latest is not None
+        await saver.aput_writes(
+            latest.config,
+            [(f"c{i}", "pending write text. " * 50) for i in range(3)],
+            "t",
+        )
+    whole = await calibrate(db, thread_ids=[tid])
+
+    capped = await calibrate(
+        db, thread_ids=[tid], max_bytes=whole.corpus.raw_blob_bytes // 2
+    )
+
+    assert capped.corpus.writes_sampled > 0
+    assert capped.corpus.blobs_truncated_by_bytes is True
+
+
 async def _chain(saver: BaseCheckpointSaver[Any], thread: str, steps: range) -> None:
     """Checkpoints ``steps`` of ``thread``, each a step on from the last, holding a list
     ``m`` one ~300 B message longer (~6 KB on, past the patch floor): the same values

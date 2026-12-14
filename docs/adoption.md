@@ -230,7 +230,17 @@ channel history through the real zstd compressor and patcher while accounting fo
 heap and B-tree index overhead, and never writes to the database (`--thread-query` executes inside
 `SET TRANSACTION READ ONLY` via a server-side cursor). Sampling stops at `--max-bytes` of decoded
 bytes, cutting the last thread to its earliest versions, so memory stays a small multiple of
-`--max-bytes`.
+`--max-bytes`. Each thread's pending writes take at most half of the budget left when it is read
+and its blobs take the rest, so a cut sample still holds pending writes; the report says what the
+cap cut (blobs, writes, threads left unread).
+
+The report also breaks the sampled bytes down by table (blobs or pending writes), namespace kind
+(`root` for the empty `checkpoint_ns`, `subgraph` for any other) and channel. Each row shows its
+decoded bytes, which are what upstream stores, and its projected stored bytes under the
+recommended configuration. The text output gives root and subgraph totals and the ten channels
+with the most stored bytes; `--json` and `CorpusStats.channel_bytes` list every channel. The
+breakdown describes the sample: when `--max-bytes` cut it, it covers the earliest versions of the
+threads read, not the whole database.
 
 From Python ([API reference](api-reference.md#open_postgres_checkpointer.calibrate)):
 
@@ -350,7 +360,7 @@ never regenerated to match the code; a new format adds files beside them.
 `open_postgres_checkpointer.__all__` together with `open_postgres_checkpointer.rehydrate`
 (`rehydrate`, `rehydrate_sync`, `RehydrateReport`, `DEFAULT_BATCH_BYTES`), the `opc-rehydrate`
 CLI, `open_postgres_checkpointer.calibrate` (`calibrate`, `CalibrationReport`, `CorpusStats`,
-`StorageEstimate`, `DEFAULT_MAX_THREADS`, `DEFAULT_MAX_BYTES`, `DEFAULT_ACTIVE_THREADS`), and the
+`ChannelBytes`, `StorageEstimate`, `DEFAULT_MAX_THREADS`, `DEFAULT_MAX_BYTES`, `DEFAULT_ACTIVE_THREADS`), and the
 `opc-calibrate` CLI. Everything in `_`-prefixed modules (`_connection`, `_sql`, `_patch`,
 `_migrations`, `_errors`) and any `_`-prefixed attribute is internal and may change in any release.
 That public API includes `stats()` on both savers and the `SaverStats` it returns: in-process

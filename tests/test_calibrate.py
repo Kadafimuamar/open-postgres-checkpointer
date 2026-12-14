@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import random
 from typing import Any
@@ -65,6 +66,7 @@ def _make_thread(
             "checkpoint_id": "000000000001",
             "task_id": "task-1",
             "idx": idx,
+            "channel": channel,
             "type": "msgpack",
             "blob": raw,
         }
@@ -422,6 +424,67 @@ def test_opc_encoded_corpus_matches_plain_upstream_simulation() -> None:
     assert rep_opc.recommended_estimate == rep_up.recommended_estimate
     assert rep_opc.recommended_config == rep_up.recommended_config
     assert rep_opc.recommended_base_cache_bytes == rep_up.recommended_base_cache_bytes
+
+
+def test_breakdown_puts_a_subgraph_channel_holding_most_bytes_first() -> None:
+    """A thread whose bytes sit mostly in one subgraph channel names that channel first,
+    and the breakdown accounts for every sampled and projected byte."""
+    cal = _Calibrator(active_threads=64)
+    root_cps, root_blobs, root_writes = _make_thread(
+        "t-mix",
+        "messages",
+        [_chat_payload(step, turn_words=20) for step in range(1, 4)],
+        writes=[_chat_payload(1, turn_words=20)],
+    )
+    rng = random.Random(7)
+    sub_cps, sub_blobs, _ = _make_thread(
+        "t-mix",
+        "notes",
+        [rng.randbytes(64 * 1024) for _ in range(4)],
+        checkpoint_ns="planner:6f1c",
+    )
+    cal.process_thread("t-mix", root_cps + sub_cps, root_blobs + sub_blobs, root_writes)
+
+    report = cal.build_report(
+        source_format="upstream", has_more_threads=False, truncated_by_bytes=False
+    )
+
+    groups = report.corpus.channel_bytes
+    assert [(g.table, g.namespace, g.channel) for g in groups] == [
+        ("blobs", "subgraph", "notes"),
+        ("blobs", "root", "messages"),
+        ("writes", "root", "messages"),
+    ]
+    assert groups[0].rows == 4
+    assert sum(g.raw_bytes for g in groups) == report.upstream_bytes
+    assert (
+        sum(g.stored_bytes for g in groups) == report.recommended_estimate.total_bytes
+    )
+
+
+def test_text_report_names_what_the_cap_cut_and_the_top_channels() -> None:
+    base = _dummy_report()
+    group = calibrate_module.ChannelBytes(
+        table="writes",
+        namespace="subgraph",
+        channel="messages",
+        rows=3,
+        raw_bytes=6000,
+        stored_bytes=900,
+    )
+    corpus = dataclasses.replace(
+        base.corpus,
+        truncated_by_bytes=True,
+        blobs_truncated_by_bytes=True,
+        threads_skipped_by_bytes=99,
+        channel_bytes=(group,),
+    )
+
+    text = dataclasses.replace(base, corpus=corpus).format_text()
+
+    assert "(capped by --max-bytes: blobs, 99 threads unread)" in text
+    assert "Top 1 channels by stored bytes:" in text
+    assert "writes subgraph messages" in text
 
 
 # ── API validation & CLI tests ──────────────────────────────────────────────────────────

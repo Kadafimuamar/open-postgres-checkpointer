@@ -21,6 +21,7 @@ import asyncio
 import json
 import math
 import sys
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, cast
@@ -42,7 +43,8 @@ DEFAULT_MAX_THREADS: Final = 100
 """Default cap on distinct threads sampled when ``thread_ids`` is not given."""
 DEFAULT_MAX_BYTES: Final = 128 * 1024 * 1024
 """Default cap on decoded raw bytes sampled (128 MiB); sampling stops at this budget,
-cutting the last thread to its earliest versions."""
+cutting the last thread to its earliest versions. Each thread's pending writes may take
+at most half of the budget left when it is read; its blobs take the rest."""
 DEFAULT_ACTIVE_THREADS: Final = 64
 """Default expected hot/concurrent threads per saver process, used to size
 ``base_cache_bytes``."""
@@ -74,6 +76,8 @@ _MAX_PATCHABLE_BASE_BYTES: Final = _patch.WINDOW // 2
 #: Clean MiB tiers for ``recommended_base_cache_bytes`` (16 MiB .. 1 GiB).
 _CACHE_TIERS_MIB: Final[tuple[int, ...]] = (16, 32, 64, 128, 256, 512, 1024)
 _MIB: Final = 1024 * 1024
+#: Channels the text report lists; ``--json`` lists every one.
+_BREAKDOWN_TOP: Final = 10
 
 #: Prebuilt candidate grid: every valid (min_compress_bytes, min_patch_bytes, patch_fraction).
 _GRID: Final[tuple[_patch.PatchConfig, ...]] = tuple(
@@ -142,6 +146,34 @@ def _format_bytes(n: int) -> str:
     return f"{value:.2f} GiB" if value < 10.0 else f"{value:.1f} GiB"
 
 
+def _breakdown_lines(groups: Sequence[ChannelBytes]) -> list[str]:
+    """Text lines for the per-namespace totals and the top channels by stored bytes."""
+    if not groups:
+        return []
+    raw_total = sum(g.raw_bytes for g in groups) or 1
+    stored_total = sum(g.stored_bytes for g in groups) or 1
+    lines = [
+        "",
+        "Bytes by namespace (stored = projected under the recommended config):",
+    ]
+    for ns in ("root", "subgraph"):
+        raw = sum(g.raw_bytes for g in groups if g.namespace == ns)
+        stored = sum(g.stored_bytes for g in groups if g.namespace == ns)
+        lines.append(
+            f"  {ns:<9} raw {_format_bytes(raw):>10} ({raw / raw_total:6.1%}), "
+            + f"stored {_format_bytes(stored):>10} ({stored / stored_total:6.1%})"
+        )
+    lines.append(f"Top {min(len(groups), _BREAKDOWN_TOP)} channels by stored bytes:")
+    lines.extend(
+        f"  {g.table:<6} {g.namespace:<8} {g.channel:<24} {g.rows:>7} rows "
+        + f"raw {_format_bytes(g.raw_bytes):>10}, stored {_format_bytes(g.stored_bytes):>10}"
+        for g in groups[:_BREAKDOWN_TOP]
+    )
+    if len(groups) > _BREAKDOWN_TOP:
+        lines.append(f"  (+{len(groups) - _BREAKDOWN_TOP} more in --json)")
+    return lines
+
+
 @dataclass(frozen=True, slots=True)
 class StorageEstimate:
     """Projected PostgreSQL storage for the sampled corpus under one ``PatchConfig``."""
@@ -172,6 +204,25 @@ class StorageEstimate:
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-friendly dictionary."""
         return {"total_bytes": self.total_bytes, **asdict(self)}
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelBytes:
+    """Sampled bytes of one channel in one table and namespace kind."""
+
+    table: Literal["blobs", "writes"]
+    """``"blobs"`` for ``checkpoint_blobs`` rows, ``"writes"`` for ``checkpoint_writes`` rows."""
+    namespace: Literal["root", "subgraph"]
+    """``"root"`` for the empty ``checkpoint_ns``, ``"subgraph"`` for any other."""
+    channel: str
+    """The channel name."""
+    rows: int
+    """Sampled rows of this channel."""
+    raw_bytes: int
+    """Decoded serde bytes of those rows (what upstream's saver stores)."""
+    stored_bytes: int
+    """Projected stored bytes under ``recommended_config``, including ``opc_blob_patch``
+    side rows of its patches."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +260,15 @@ class CorpusStats:
     """Largest single patchable base encountered (at most 128 MiB)."""
     oversized_blobs: int
     """Blobs larger than 128 MiB, which calibration never uses as a patch base."""
+    blobs_truncated_by_bytes: bool = False
+    """Whether ``max_bytes`` left blob rows of a sampled thread unread."""
+    writes_truncated_by_bytes: bool = False
+    """Whether ``max_bytes`` left pending-write rows of a sampled thread unread."""
+    threads_skipped_by_bytes: int = 0
+    """Selected threads left unread because ``max_bytes`` was spent."""
+    channel_bytes: tuple[ChannelBytes, ...] = ()
+    """Sampled bytes per table, namespace kind and channel, largest ``stored_bytes``
+    first; ``stored_bytes`` sums to ``recommended_estimate.total_bytes``."""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-friendly dictionary."""
@@ -262,7 +322,17 @@ class CalibrationReport:
             return f"{self.upstream_bytes / est_bytes:.2f}x smaller"
 
         more_suffix = "+" if c.has_more_threads else ""
-        trunc_suffix = " (capped by --max-bytes)" if c.truncated_by_bytes else ""
+        cut: list[str] = []
+        if c.blobs_truncated_by_bytes:
+            cut.append("blobs")
+        if c.writes_truncated_by_bytes:
+            cut.append("writes")
+        if c.threads_skipped_by_bytes:
+            cut.append(f"{c.threads_skipped_by_bytes} threads unread")
+        detail = f": {', '.join(cut)}" if cut else ""
+        trunc_suffix = (
+            f" (capped by --max-bytes{detail})" if c.truncated_by_bytes else ""
+        )
         sampled_line = (
             f"Sampled corpus:  {c.threads_sampled}{more_suffix} threads, "
             + f"{c.checkpoints_sampled} checkpoints, {c.blobs_sampled} blobs, "
@@ -307,6 +377,7 @@ class CalibrationReport:
             sampled_line,
             volume_line,
             sizes_line,
+            *_breakdown_lines(c.channel_bytes),
             "",
             "Projected storage (sampled corpus):",
             f"  Upstream (plain): {_format_bytes(self.upstream_bytes)}",
@@ -338,6 +409,10 @@ class _BandStats:
     net_saved_bytes: int = 0
 
 
+#: A ``ChannelBytes`` key: table, namespace kind, channel.
+_GroupKey = tuple[Literal["blobs", "writes"], Literal["root", "subgraph"], str]
+
+
 @dataclass(slots=True)
 class _ConfigAcc:
     """Mutable byte and row accumulators for one ``PatchConfig`` across streamed threads."""
@@ -349,6 +424,7 @@ class _ConfigAcc:
     patched_blobs: int = 0
     max_single_base_bytes: int = 0
     thread_base_bytes: list[int] = field(default_factory=list)
+    group_bytes: Counter[_GroupKey] = field(default_factory=Counter[_GroupKey])
 
 
 @dataclass(slots=True)
@@ -358,6 +434,11 @@ class _WriteAcc:
     write_bytes: int = 0
     plain_writes: int = 0
     compressed_writes: int = 0
+    group_bytes: Counter[_GroupKey] = field(default_factory=Counter[_GroupKey])
+
+
+def _namespace_kind(checkpoint_ns: str) -> Literal["root", "subgraph"]:
+    return "root" if checkpoint_ns == "" else "subgraph"
 
 
 def _band_index(raw_len: int) -> int:
@@ -584,6 +665,12 @@ class _Calibrator:
         self.raw_write_bytes = 0
         self.oversized_blobs = 0
         self._blob_sizes: list[int] = []
+        self._group_rows: Counter[_GroupKey] = Counter()
+        self._group_raw_bytes: Counter[_GroupKey] = Counter()
+
+    def _record_group(self, key: _GroupKey, raw_len: int) -> None:
+        self._group_rows[key] += 1
+        self._group_raw_bytes[key] += raw_len
 
     def _record_band(self, raw_len: int, comp_len: int) -> None:
         band = self._bands[_band_index(raw_len)]
@@ -625,13 +712,21 @@ class _Calibrator:
                 else raw_len
             )
             self._record_band(raw_len, comp_len)
+            write_group: _GroupKey = (
+                "writes",
+                _namespace_kind(r["checkpoint_ns"]),
+                str(r["channel"]),
+            )
+            self._record_group(write_group, raw_len)
             for mc, wacc in self._write_acc.items():
                 if raw_len >= mc and comp_len < raw_len:
-                    wacc.write_bytes += comp_len + len(_patch.FULL_PREFIX)
+                    write_len = comp_len + len(_patch.FULL_PREFIX)
                     wacc.compressed_writes += 1
                 else:
-                    wacc.write_bytes += raw_len
+                    write_len = raw_len
                     wacc.plain_writes += 1
+                wacc.write_bytes += write_len
+                wacc.group_bytes[write_group] += write_len
 
         # 2. Decode blobs (resolving any existing OPC patches/compressed copies via Stored).
         stored_rows: dict[_patch.Key, _patch.Encoded] = {
@@ -657,6 +752,7 @@ class _Calibrator:
                 else raw_len
             )
             self._record_band(raw_len, comp_len)
+            self._record_group(("blobs", _namespace_kind(key[1]), key[2]), raw_len)
             decoded_blobs[(key[1], key[2], key[3])] = (raw, comp_len)
 
         # 3. Reconstruct per-(checkpoint_ns, channel) write histories in checkpoint order.
@@ -691,9 +787,11 @@ class _Calibrator:
             prefix_cache: dict[int, _patch.Base] = {}
             patch_cache: dict[tuple[int, int], int | None] = {}
             side_cache: dict[tuple[str, str], int] = {}
+            group: _GroupKey = ("blobs", _namespace_kind(ns), channel)
 
             for cfg in _GRID:
                 acc = self._cfg_acc[cfg]
+                stored_before = acc.blob_bytes + acc.side_row_bytes
                 base_idx: int | None = None
                 base_ver = ""
                 base_raw_len = 0
@@ -769,6 +867,9 @@ class _Calibrator:
                     else:
                         base_idx = None
 
+                acc.group_bytes[group] += (
+                    acc.blob_bytes + acc.side_row_bytes - stored_before
+                )
                 if base_idx is not None:
                     thread_active_bases[cfg] += base_raw_len
 
@@ -783,6 +884,9 @@ class _Calibrator:
         source_format: Literal["upstream", "opc"],
         has_more_threads: bool,
         truncated_by_bytes: bool,
+        blobs_truncated_by_bytes: bool = False,
+        writes_truncated_by_bytes: bool = False,
+        threads_skipped_by_bytes: int = 0,
     ) -> CalibrationReport:
         """Assemble the final ``CalibrationReport`` from accumulated statistics."""
         estimates: dict[_patch.PatchConfig, StorageEstimate] = {}
@@ -848,6 +952,31 @@ class _Calibrator:
             )
         )
 
+        rec_stored = (
+            rec_acc.group_bytes
+            + self._write_acc[rec_cfg.min_compress_bytes].group_bytes
+        )
+        channel_bytes = sorted(
+            (
+                ChannelBytes(
+                    table=key[0],
+                    namespace=key[1],
+                    channel=key[2],
+                    rows=self._group_rows[key],
+                    raw_bytes=raw,
+                    stored_bytes=rec_stored[key],
+                )
+                for key, raw in self._group_raw_bytes.items()
+            ),
+            key=lambda g: (
+                -g.stored_bytes,
+                -g.raw_bytes,
+                g.table,
+                g.namespace,
+                g.channel,
+            ),
+        )
+
         corpus = CorpusStats(
             source_format=source_format,
             threads_sampled=self.threads_sampled,
@@ -864,6 +993,10 @@ class _Calibrator:
             p95_thread_base_bytes=p95_thread_base,
             max_single_base_bytes=max_single_base,
             oversized_blobs=self.oversized_blobs,
+            blobs_truncated_by_bytes=blobs_truncated_by_bytes,
+            writes_truncated_by_bytes=writes_truncated_by_bytes,
+            threads_skipped_by_bytes=threads_skipped_by_bytes,
+            channel_bytes=tuple(channel_bytes),
         )
         return CalibrationReport(
             recommended_config=rec_cfg,
@@ -992,7 +1125,9 @@ async def calibrate(
             (also caps distinct threads collected from ``thread_query``; default 100).
         max_bytes: Maximum decoded payload bytes to sample across threads (default 128 MiB).
             Sampling stops at this budget, cutting the last thread to its earliest
-            versions, so memory is a small multiple of ``max_bytes``.
+            versions, so memory is a small multiple of ``max_bytes``. Each thread's
+            pending writes take at most half of the budget left, so a cut sample still
+            holds writes; its blobs take the rest.
         active_threads: Expected concurrent/hot threads held in one saver process, used to
             size ``recommended_base_cache_bytes`` (default 64).
         thread_ids: Optional explicit sequence of thread IDs to analyze instead of sampling.
@@ -1077,16 +1212,23 @@ async def calibrate(
             sampled_ids = [str(r["thread_id"]) for r in rows[:max_threads]]
 
         sampled_raw_bytes = 0
-        truncated_by_bytes = False
+        truncated_by_bytes = blobs_truncated = writes_truncated = False
+        threads_skipped = 0
         for idx, tid in enumerate(sampled_ids):
             params = {"thread_id": tid}
             checkpoint_rows = await _fetch_rows(
                 conn, _sql.CALIBRATE_THREAD_CHECKPOINTS_SQL, params
             )
-            blob_rows, blob_bytes, cut = await _fetch_budgeted_rows(
-                conn, blobs_sql, params, max_bytes - sampled_raw_bytes
+            left = max_bytes - sampled_raw_bytes
+            # Writes first, capped at half of what is left, so blobs cannot spend the
+            # whole cap before any write is read; blobs take the rest.
+            write_rows, write_bytes, writes_cut = await _fetch_budgeted_rows(
+                conn, _sql.CALIBRATE_THREAD_WRITES_SQL, params, left // 2
             )
-            if cut:
+            blob_rows, _, blobs_cut = await _fetch_budgeted_rows(
+                conn, blobs_sql, params, left - write_bytes
+            )
+            if blobs_cut:
                 # Unpadded versions can sort a patch before its base; drop a patch whose
                 # base fell past the cut (bases are full copies, so one pass suffices).
                 fetched = {
@@ -1098,14 +1240,9 @@ async def calibrate(
                     if r["base_version"] is None
                     or (r["checkpoint_ns"], r["channel"], r["base_version"]) in fetched
                 ]
-            write_rows: list[DictRow] = []
-            write_budget = max_bytes - sampled_raw_bytes - blob_bytes
-            # A spent budget still reads one write, so unread writes report a cut.
-            if not cut:
-                write_rows, _, cut = await _fetch_budgeted_rows(
-                    conn, _sql.CALIBRATE_THREAD_WRITES_SQL, params, write_budget
-                )
-            truncated_by_bytes = truncated_by_bytes or cut
+            blobs_truncated |= blobs_cut
+            writes_truncated |= writes_cut
+            truncated_by_bytes |= blobs_cut or writes_cut
             thread_bytes = await asyncio.to_thread(
                 calibrator.process_thread, tid, checkpoint_rows, blob_rows, write_rows
             )
@@ -1114,12 +1251,16 @@ async def calibrate(
                 idx + 1 < len(sampled_ids) or has_more_threads
             ):
                 truncated_by_bytes = True
+                threads_skipped = len(sampled_ids) - idx - 1
                 break
 
     return calibrator.build_report(
         source_format=source_format,
         has_more_threads=has_more_threads,
         truncated_by_bytes=truncated_by_bytes,
+        blobs_truncated_by_bytes=blobs_truncated,
+        writes_truncated_by_bytes=writes_truncated,
+        threads_skipped_by_bytes=threads_skipped,
     )
 
 
@@ -1158,7 +1299,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=DEFAULT_MAX_BYTES,
         help=(
             "maximum decoded payload bytes to sample; the last thread is cut to its "
-            "earliest versions at this budget (default: %(default)s, 128 MiB)"
+            "earliest versions at this budget, its pending writes to at most half of "
+            "what is left (default: %(default)s, 128 MiB)"
         ),
     )
     parser.add_argument(

@@ -1264,7 +1264,7 @@ ORDER BY b.version, b.checkpoint_ns, b.channel
 # Pending writes of one thread; calibration decodes any opc:zstd:* writes back to raw
 # serde bytes before evaluating min_compress_bytes.
 CALIBRATE_THREAD_WRITES_SQL: LiteralString = """
-SELECT checkpoint_ns, checkpoint_id, task_id, idx, type, blob
+SELECT checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob
 FROM checkpoint_writes
 WHERE thread_id = %(thread_id)s AND type IS NOT NULL AND blob IS NOT NULL
 ORDER BY checkpoint_id, checkpoint_ns, task_id, idx
