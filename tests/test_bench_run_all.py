@@ -863,19 +863,29 @@ def test_validate_ledger_warns_on_injected_outlier_repetition(
     assert "2 outlier warning(s) in 1 run(s)" in out
 
 
-def test_validate_ledger_skips_unparseable_out_without_failing(
+def test_validate_ledger_skips_unparseable_lines_without_hiding_outliers(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Harnesses whose stdout does not match four_arm/core_set lines do not fail validation."""
+    """An unrecognized line (e.g. list_index.py's FANOUT) or duplicate-metric line is
+    skipped without failing validation or hiding outliers on valid lines in the same file."""
+    lines = [
+        "CONC W-delta  K=1   rep=0 ours               turns/s=    40.0",
+        "CONC W-delta  K=1   rep=1 ours               turns/s=    41.0",
+        "CONC W-delta  K=1   rep=2 ours               turns/s=    15.0",
+        "FANOUT rep=0 upstream aput p50/p95=83.36/130.69ms",
+        "b6-plain-elephant upstream steps=1000 max=100 max=200",
+    ]
     results = tmp_path / "results"
     _valid_ledger_run(
         results,
         "2026-01-01-abc1234-list",
-        "FANOUT rep=0 upstream aput p50/p95=83.36/130.69ms\n",
+        "\n".join(lines) + "\n",
         harness="list_index.py",
     )
 
     assert run_all.validate_ledger(results) == 0
     out = capsys.readouterr().out
     assert "0 violation(s)" in out
-    assert "WARNING" not in out
+    assert "WARNING results/2026-01-01-abc1234-list/list_index.py.out:" in out
+    assert "CONC W-delta K=1 | ours | turns/s" in out
+    assert "1 outlier warning(s) in 1 run(s)" in out

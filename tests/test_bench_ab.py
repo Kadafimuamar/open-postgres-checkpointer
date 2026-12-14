@@ -409,7 +409,30 @@ def test_summarize_flags_per_side_outlier_repetitions(tmp_path: Path) -> None:
         "| CONC W-delta K=1 | upstream | turns/s | 3 | 40 | 15..41 | 26 "
         "| 3 | 40.5 | 40..41 | 1 | +0.5 (+1.2%) | noise, base outlier |"
     ) in rows
-    assert "2 with outlier repetition(s)" in table
+    assert "2 row(s) with outlier repetition(s)." in table
+
+
+def test_summarize_footer_counts_one_sided_outlier_rows_unambiguously(
+    tmp_path: Path,
+) -> None:
+    """A one-sided row with an outlier repetition is counted separately from compared rows."""
+    base, fix = "a" * 40, "b" * 40
+    dirs = [
+        _arm_run_dir(tmp_path, "b", base, {"ours": [40.0, 41.0, 15.0]}),
+        _arm_run_dir(tmp_path, "f", fix, {}),
+    ]
+
+    table = _ab.summarize(dirs)
+    rows = table.splitlines()
+
+    assert (
+        "| CONC W-delta K=1 | ours | turns/s | 3 | 40 | 15..41 | 26 "
+        "| 0 | - | - | - | - | base outlier |"
+    ) in rows
+    assert (
+        "Summary: 0 compared row(s) (0 noise-dominated); "
+        "1 row(s) with outlier repetition(s)."
+    ) in rows
 
 
 def test_stats_outlier_and_noise_helpers() -> None:

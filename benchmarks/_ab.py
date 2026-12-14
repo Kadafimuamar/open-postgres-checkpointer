@@ -149,8 +149,8 @@ def summarize(dirs: Sequence[Path]) -> str:
         lines.append("| " + " | ".join(cells) + " |")
     lines += [
         "",
-        f"Summary: {compared} compared row(s): {noise_rows} noise-dominated, "
-        f"{outlier_rows} with outlier repetition(s).",
+        f"Summary: {compared} compared row(s) ({noise_rows} noise-dominated); "
+        f"{outlier_rows} row(s) with outlier repetition(s).",
     ]
     return "\n".join(lines) + "\n"
 

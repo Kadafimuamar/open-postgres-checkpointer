@@ -433,28 +433,37 @@ _METRIC = re.compile(
 Key = tuple[str, str, str]  # (where, arm, metric)
 
 
-def parse_reps(text: str) -> dict[Key, list[float]]:
+def parse_reps(text: str, *, strict: bool = True) -> dict[Key, list[float]]:
     """Every repetition's value of each (where, arm, metric) in a ``four_arm.py`` or
-    ``core_set.py`` output."""
+    ``core_set.py`` output.
+
+    When *strict* is ``False``, unrecognized repetition lines or lines with malformed
+    or duplicate metrics are skipped rather than raising :class:`ValueError`.
+    """
     values: dict[Key, list[float]] = {}
     for line in text.splitlines():
         row = _REP_LINE.fullmatch(line) or _STEPS_LINE.fullmatch(line)
         if not row:
-            if _HAS_REP.search(line) or _HAS_STEPS.search(line):
+            if strict and (_HAS_REP.search(line) or _HAS_STEPS.search(line)):
                 msg = f"a repetition line the A/B table cannot read: {line!r}"
                 raise ValueError(msg)
             continue
         where = f"{row.groupdict().get('prefix') or ''}{row['workload']} {row['size']}"
         arm = row["arm"].strip()
         # One line is one repetition: a label it names twice would pool two values.
+        line_entries: list[tuple[str, float]] = []
         seen: set[str] = set()
+        bad_line = False
         for m in _METRIC.finditer(row["metrics"]):
             name = m["name"].strip()
             pairs = [(name, m["a"])]
             if m["b"] is not None:
                 if "p50/p95" not in name:
-                    msg = f"a value pair that is not p50/p95 in {line!r}"
-                    raise ValueError(msg)
+                    if strict:
+                        msg = f"a value pair that is not p50/p95 in {line!r}"
+                        raise ValueError(msg)
+                    bad_line = True
+                    break
                 pairs = [
                     (name.replace("p50/p95", "p50"), m["a"]),
                     (name.replace("p50/p95", "p95"), m["b"]),
@@ -462,12 +471,19 @@ def parse_reps(text: str) -> dict[Key, list[float]]:
             for metric, value in pairs:
                 label = f"{metric} ({m['unit']})" if m["unit"] else metric
                 if label in seen:
-                    msg = f"metric {label!r} named twice in {line!r}"
-                    raise ValueError(msg)
+                    if strict:
+                        msg = f"metric {label!r} named twice in {line!r}"
+                        raise ValueError(msg)
+                    bad_line = True
+                    break
                 seen.add(label)
-                values.setdefault((where, arm, label), []).append(
-                    float(value.replace(",", ""))
-                )
+                line_entries.append((label, float(value.replace(",", ""))))
+            if bad_line:
+                break
+        if bad_line:
+            continue
+        for label, num in line_entries:
+            values.setdefault((where, arm, label), []).append(num)
     return values
 
 
@@ -479,10 +495,7 @@ def find_outlier_warnings(out_path: Path, where: str) -> list[str]:
     """Return a warning message for each cell in *out_path* with an outlier repetition."""
     if not out_path.is_file():
         return []
-    try:
-        reps = parse_reps(out_path.read_text(encoding="utf-8"))
-    except ValueError:
-        return []
+    reps = parse_reps(out_path.read_text(encoding="utf-8"), strict=False)
     warnings: list[str] = []
     for (line_where, arm, metric), xs in reps.items():
         if not _stats.is_outlier_metric(metric):
@@ -534,7 +547,7 @@ def validate_ledger(root: Path) -> int:
             continue
         if record.get("kind") == "run":
             out_path = path.parent / record["stdout_path"]
-            out_where = str(out_path.relative_to(root.parent))
+            out_where = out_path.relative_to(root.parent).as_posix()
             run_warnings = find_outlier_warnings(out_path, out_where)
             if run_warnings:
                 outlier_runs += 1
