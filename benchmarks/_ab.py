@@ -22,6 +22,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -149,7 +150,11 @@ def summarize(dirs: Sequence[Path]) -> str:
         "Runs, in the order they ran, with provenance from each run record:",
         "",
     ]
-    for d, r in zip(dirs, records, strict=True):
+    ran = sorted(
+        zip(dirs, records, strict=True),
+        key=lambda run: datetime.fromisoformat(run[1]["ts"]),
+    )
+    for d, r in ran:
         lines.append(f"- `{d.name}`: {run_all.provenance(r)}")
     lines += [
         "",

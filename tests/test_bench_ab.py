@@ -25,7 +25,13 @@ def _conc(rep: int, arm: str, turns_per_s: float) -> str:
     )
 
 
-def _run_dir(root: Path, name: str, sha: str, turns: list[float]) -> Path:
+def _run_dir(
+    root: Path,
+    name: str,
+    sha: str,
+    turns: list[float],
+    ts: str = "2026-01-01T00:00:00+00:00",
+) -> Path:
     """A ledger directory of one run: ours's K=1 turns/s per repetition, plus lines the
     table must skip (an aggregate, a lag run)."""
     d = root / name
@@ -42,6 +48,7 @@ def _run_dir(root: Path, name: str, sha: str, turns: list[float]) -> Path:
         "host": {"contended": False, "io_full_peak": 0.0},
         "cmd": "uv run python benchmarks/four_arm.py --ks 1",
         "stdout_path": "four_arm.py.out",
+        "ts": ts,
     }
     (d / "four_arm.py.json").write_text(json.dumps(record), encoding="utf-8")
     return d
@@ -66,6 +73,18 @@ def test_table_pools_every_repetition_of_both_runs_per_commit(tmp_path: Path) ->
     assert "| CONC W-delta K=1 | ours | aput p95 (ms) | 6 | 7.5 |" in table
     assert "CONC-MEDIAN" not in table
     assert "loop lag" not in table
+
+
+def test_runs_are_listed_in_the_order_they_ran(tmp_path: Path) -> None:
+    """In #88's ``i88ab2`` pair the fix ran first (04:23Z) and the base second (05:05Z);
+    the list follows each record's ``ts``, while the first directory stays the base."""
+    dirs = [
+        _run_dir(tmp_path, "base", "a" * 40, [1.0], "2026-12-14T05:05:00+00:00"),
+        _run_dir(tmp_path, "fix", "b" * 40, [2.0], "2026-12-14T04:23:00+00:00"),
+    ]
+    table = _ab.summarize(dirs)
+    assert table.index("- `fix`") < table.index("- `base`")
+    assert table.startswith(f"# A/B: base {'a' * 7}, fix {'b' * 7}")
 
 
 def test_a_side_without_the_row_shows_no_change(tmp_path: Path) -> None:
