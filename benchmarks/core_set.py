@@ -963,15 +963,14 @@ async def elephant_and_mice(
                     lo, hi = big_spans[0][0], big_spans[-1][1]
                     during = [(b - a) * 1e3 for a, b in spans if a < hi and b > lo]
                     big_ms = [(b - a) * 1e3 for a, b in big_spans]
-                    line += (
-                        f" elephant steps={' '.join(f'{x:.0f}' for x in big_ms)}ms"
-                        f" mouse steps during it={len(during)}"
-                        + (
-                            f" p50/p95={_p(during)} max={max(during):.0f}"
-                            if during
-                            else ""
+                    # One ``name=value`` per number, so ``bench-ab`` reads every one.
+                    for s, ms in enumerate(big_ms):
+                        line += f" elephant step{s}={ms:.0f}ms"
+                    line += f" during n={len(during)}"
+                    if during:
+                        line += (
+                            f" during p50/p95={_p(during)} during max={max(during):.0f}"
                         )
-                    )
                     for s, ms in enumerate(big_ms):
                         _cell(name, wl, n, f"elephant_step_ms:{s}", ms, "ms")
                     _cell(

@@ -48,6 +48,8 @@ _HAS_REP = re.compile(r"(?<!\S)rep=\d+\s")
 _STEPS_LINE = re.compile(
     r"(?P<workload>\S+)\s+(?P<arm>\S+)\s+(?P<size>steps=\d+)\s+(?P<metrics>.*)"
 )
+#: A line naming one ``core_set.py`` point; one ``_STEPS_LINE`` cannot read is an error.
+_HAS_STEPS = re.compile(r"(?<!\S)steps=\d+(?!\S)")
 _NUM = r"-?[\d,]+(?:\.\d+)?"
 #: ``name=value[unit]`` or ``name p50/p95=a/b[unit]``; a quoted or non-numeric value
 #: (``toast='pglz'``, ``roundtrip=ok(...)``) does not match.
@@ -65,12 +67,14 @@ def parse_reps(text: str) -> dict[Key, list[float]]:
     for line in text.splitlines():
         row = _REP_LINE.fullmatch(line) or _STEPS_LINE.fullmatch(line)
         if not row:
-            if _HAS_REP.search(line):
+            if _HAS_REP.search(line) or _HAS_STEPS.search(line):
                 msg = f"a repetition line the A/B table cannot read: {line!r}"
                 raise ValueError(msg)
             continue
         where = f"{row.groupdict().get('prefix') or ''}{row['workload']} {row['size']}"
         arm = row["arm"].strip()
+        # One line is one repetition: a label it names twice would pool two values.
+        seen: set[str] = set()
         for m in _METRIC.finditer(row["metrics"]):
             name = m["name"].strip()
             pairs = [(name, m["a"])]
@@ -84,6 +88,10 @@ def parse_reps(text: str) -> dict[Key, list[float]]:
                 ]
             for metric, value in pairs:
                 label = f"{metric} ({m['unit']})" if m["unit"] else metric
+                if label in seen:
+                    msg = f"metric {label!r} named twice in {line!r}"
+                    raise ValueError(msg)
+                seen.add(label)
                 values.setdefault((where, arm, label), []).append(
                     float(value.replace(",", ""))
                 )

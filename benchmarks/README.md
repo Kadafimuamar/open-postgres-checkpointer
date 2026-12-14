@@ -244,7 +244,8 @@ the order they ran (by each run record's `ts`), with each one's commit, verdict,
 hand. The table reads each run's output, named by its run record's `stdout_path`, because
 the cells files are not committed: the `rep=<n>` lines of `four_arm.py.out` and the
 `steps=<n>` lines of `core_set.py.out`. A directory without exactly one run record is
-refused.
+refused, and so is a repetition line it cannot read or one that names a metric twice (the
+`core_set.py` benchmark 6 lines committed before its elephant metrics got their own names).
 
 ### Detached runs on Coder
 

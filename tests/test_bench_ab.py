@@ -189,6 +189,47 @@ def test_an_unreadable_repetition_line_is_an_error() -> None:
         _ab.parse_reps("W-delta  N=400   rep=0 ours")
 
 
+def test_an_unreadable_steps_line_is_an_error() -> None:
+    with pytest.raises(ValueError, match="cannot read"):
+        _ab.parse_reps("b9-plain-edge upstream steps=400")
+
+
+#: Benchmark 6's upstream line from
+#: benchmarks/results/2026-12-13-18e81d7-concurrency/core_set.py.out, from ``wall=`` on.
+_B6_HEAD = "b6-plain-elephant        upstream steps=1000  wall=15,184ms mouse step p50/p95=748.97/3029.29ms max=3038"
+_B6_OLD = f"{_B6_HEAD} elephant steps=4221 3005 3012ms mouse steps during it=400 p50/p95=2738.68/3035.44ms max=3038 values=ok"
+#: The same numbers in the suffix core_set.py writes now.
+_B6_NEW = (
+    f"{_B6_HEAD} elephant step0=4221ms elephant step1=3005ms elephant step2=3012ms "
+    "during n=400 during p50/p95=2738.68/3035.44ms during max=3038 values=ok"
+)
+
+
+def test_a_metric_named_twice_in_one_line_is_an_error() -> None:
+    """A committed benchmark 6 line names ``max`` twice; it must not pool into n=2."""
+    with pytest.raises(ValueError, match="'max' named twice"):
+        _ab.parse_reps(_B6_OLD)
+
+
+def test_parse_reads_every_benchmark_6_elephant_metric() -> None:
+    reps = _ab.parse_reps(_B6_NEW)
+    where, arm = "b6-plain-elephant steps=1000", "upstream"
+    assert {metric: xs for (_, _, metric), xs in reps.items()} == {
+        "wall (ms)": [15184.0],
+        "mouse step p50 (ms)": [748.97],
+        "mouse step p95 (ms)": [3029.29],
+        "max": [3038.0],
+        "elephant step0 (ms)": [4221.0],
+        "elephant step1 (ms)": [3005.0],
+        "elephant step2 (ms)": [3012.0],
+        "during n": [400.0],
+        "during p50 (ms)": [2738.68],
+        "during p95 (ms)": [3035.44],
+        "during max": [3038.0],
+    }
+    assert {(w, a) for w, a, _ in reps} == {(where, arm)}
+
+
 #: Benchmark 9's lines from benchmarks/results/2026-12-14-65f984b-i88b9q1/core_set.py.out,
 #: shortened: an arm's line, then its indented line, which the table skips.
 _B9_LINES = """\
