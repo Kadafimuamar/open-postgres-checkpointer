@@ -214,10 +214,8 @@ A speed or disk claim about this saver records:
   whether or not autovacuum has reached the tables yet. Autovacuum stays on, so it can
   analyse them again during the timed turns. The
   never-analysed case is its own workload, `W-delta-nostats` (autovacuum off on its tables).
-  The `get` reads `core_set.py` and `large_threads.py` time (`_greenfield.timed_reads`) follow
-  `POOL_SIZE` × 6 untimed reads, so every pool connection is past Postgres's 5 custom plans
-  and no timed read plans afresh, as a connection's first read does after an `ANALYZE` (the
-  `VACUUM (ANALYZE)` that measures disk is one).
+  `core_set.py` and `large_threads.py` time their `get` reads (`_greenfield.timed_reads`)
+  after `POOL_SIZE` × 6 untimed ones, so no timed read is planned afresh after an `ANALYZE`.
   The `.out` header states the condition and the run record's `server.settings` the
   server's `autovacuum`;
 - **provenance:** a clean commit, an uncontended host, results in the ledger. A dirty or
@@ -242,10 +240,10 @@ It then prints one table over every repetition of every run and writes it to the
 `_ab.md`: for each line, arm and metric, the number of repetitions, the median, min..max and
 spread (max - min) of base and of fix, and the change in the median. It lists the runs in
 the order they ran (by each run record's `ts`), with each one's commit, verdict, `dirty`,
-`contended` and IO peak from its run record. Quote that file, not numbers worked out by hand. The table reads each run's output, named by its run record's
-`stdout_path`, because the cells files are not committed: the per-repetition lines of
-`four_arm.py.out` (`rep=<n>`) and the per-arm lines of `core_set.py.out` (`steps=<n>`), so
-`--summarize` also tables `core_set.py` runs. A directory without exactly one run record is
+`contended` and IO peak from its run record. Quote that file, not numbers worked out by
+hand. The table reads each run's output, named by its run record's `stdout_path`, because
+the cells files are not committed: the `rep=<n>` lines of `four_arm.py.out` and the
+`steps=<n>` lines of `core_set.py.out`. A directory without exactly one run record is
 refused.
 
 ### Detached runs on Coder

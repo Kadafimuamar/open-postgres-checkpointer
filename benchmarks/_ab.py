@@ -15,7 +15,6 @@ directory's commit is the base.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import shutil
 import statistics
@@ -47,7 +46,7 @@ _REP_LINE = re.compile(
 _HAS_REP = re.compile(r"(?<!\S)rep=\d+\s")
 #: ``core_set.py``'s line, one per arm and point of a run: ``<workload> <arm> steps=<n> <metrics>``.
 _STEPS_LINE = re.compile(
-    r"(?P<prefix>)(?P<workload>\S+)\s+(?P<arm>\S+)\s+(?P<size>steps=\d+)\s+(?P<metrics>.*)"
+    r"(?P<workload>\S+)\s+(?P<arm>\S+)\s+(?P<size>steps=\d+)\s+(?P<metrics>.*)"
 )
 _NUM = r"-?[\d,]+(?:\.\d+)?"
 #: ``name=value[unit]`` or ``name p50/p95=a/b[unit]``; a quoted or non-numeric value
@@ -70,7 +69,7 @@ def parse_reps(text: str) -> dict[Key, list[float]]:
                 msg = f"a repetition line the A/B table cannot read: {line!r}"
                 raise ValueError(msg)
             continue
-        where = f"{row['prefix']}{row['workload']} {row['size']}"
+        where = f"{row.groupdict().get('prefix') or ''}{row['workload']} {row['size']}"
         arm = row["arm"].strip()
         for m in _METRIC.finditer(row["metrics"]):
             name = m["name"].strip()
@@ -117,12 +116,12 @@ def _change(base: list[float], fix: list[float]) -> str:
 
 
 def _record(d: Path) -> dict[str, Any]:
-    """The run record in ledger directory *d*, whichever harness wrote it."""
-    paths = [p for p in sorted(d.glob("*.json")) if run_all._is_record(p)]
-    if len(paths) != 1:
-        msg = f"{d}: an A/B needs one run record per directory, got {[p.name for p in paths]}"
+    """The one run record in ledger directory *d*."""
+    records = run_all.run_records(d)
+    if len(records) != 1:
+        msg = f"{d}: an A/B needs one run record per directory, got {len(records)}"
         raise SystemExit(msg)
-    return json.loads(paths[0].read_text(encoding="utf-8"))
+    return records[0]
 
 
 def summarize(dirs: Sequence[Path]) -> str:

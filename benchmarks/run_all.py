@@ -396,6 +396,15 @@ def _is_record(path: Path) -> bool:
     )
 
 
+def run_records(d: Path) -> list[dict[str, Any]]:
+    """The run records in ledger directory *d*, whichever harness wrote them."""
+    return [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted(d.glob("*.json"))
+        if _is_record(p)
+    ]
+
+
 def validate_ledger(root: Path) -> int:
     """Validate every committed run record under *root*.  Returns a process exit code."""
     schema = load_schema()
@@ -472,11 +481,7 @@ def check_baseline(dirs: list[Path]) -> int:
             else ""
         )
         case = selection.removeprefix("case ") if selection.startswith("case ") else ""
-        records = [
-            json.loads(p.read_text(encoding="utf-8"))
-            for p in sorted(d.glob("*.json"))
-            if _is_record(p)
-        ]
+        records = run_records(d)
         if case not in BASELINE or len(records) != 1:
             sys.stdout.write(
                 f"{d.name}: ignored, not one run of a baseline case ({selection!r})\n"
