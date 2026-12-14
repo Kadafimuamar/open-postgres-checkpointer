@@ -476,13 +476,14 @@ def test_text_report_names_what_the_cap_cut_and_the_top_channels() -> None:
         base.corpus,
         truncated_by_bytes=True,
         blobs_truncated_by_bytes=True,
+        writes_truncated_by_bytes=True,
         threads_skipped_by_bytes=99,
         channel_bytes=(group,),
     )
 
     text = dataclasses.replace(base, corpus=corpus).format_text()
 
-    assert "(capped by --max-bytes: blobs, 99 threads unread)" in text
+    assert "(capped by --max-bytes: blobs, writes, 99 threads unread)" in text
     assert "Top 1 channels by stored bytes:" in text
     assert "writes subgraph messages" in text
 

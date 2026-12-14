@@ -230,9 +230,10 @@ channel history through the real zstd compressor and patcher while accounting fo
 heap and B-tree index overhead, and never writes to the database (`--thread-query` executes inside
 `SET TRANSACTION READ ONLY` via a server-side cursor). Sampling stops at `--max-bytes` of decoded
 bytes, cutting the last thread to its earliest versions, so memory stays a small multiple of
-`--max-bytes`. Each thread's pending writes take at most half of the budget left when it is read
-and its blobs take the rest, so a cut sample still holds pending writes; the report says what the
-cap cut (blobs, writes, threads left unread).
+`--max-bytes`. Each thread's pending writes get at least half of the budget left when it is read,
+and all of it that its blobs leave unused, so a cut sample still holds pending writes and a thread
+that fits under the cap is read whole; the report says what the cap cut (blobs, writes, threads
+left unread).
 
 The report also breaks the sampled bytes down by table (blobs or pending writes), namespace kind
 (`root` for the empty `checkpoint_ns`, `subgraph` for any other) and channel. Each row shows its

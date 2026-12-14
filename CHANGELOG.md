@@ -19,7 +19,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `opc-calibrate` reads each thread's pending writes before its blobs, capped at half of the
-  `--max-bytes` budget left, so a sample the cap cuts still counts pending writes. Before, blobs
+  `--max-bytes` budget left (and again with what the blobs leave unused, so a thread that fits
+  under the cap is read whole), so a sample the cap cuts still counts pending writes. Before, blobs
   could spend the whole budget first: on the #55 soak database it sampled 0 writes. A corpus
   without pending writes samples as before (#99).
 

@@ -43,8 +43,8 @@ DEFAULT_MAX_THREADS: Final = 100
 """Default cap on distinct threads sampled when ``thread_ids`` is not given."""
 DEFAULT_MAX_BYTES: Final = 128 * 1024 * 1024
 """Default cap on decoded raw bytes sampled (128 MiB); sampling stops at this budget,
-cutting the last thread to its earliest versions. Each thread's pending writes may take
-at most half of the budget left when it is read; its blobs take the rest."""
+cutting the last thread to its earliest versions. Each thread's pending writes get at
+least half of the budget left when it is read, and all of it the blobs leave unused."""
 DEFAULT_ACTIVE_THREADS: Final = 64
 """Default expected hot/concurrent threads per saver process, used to size
 ``base_cache_bytes``."""
@@ -1126,8 +1126,8 @@ async def calibrate(
         max_bytes: Maximum decoded payload bytes to sample across threads (default 128 MiB).
             Sampling stops at this budget, cutting the last thread to its earliest
             versions, so memory is a small multiple of ``max_bytes``. Each thread's
-            pending writes take at most half of the budget left, so a cut sample still
-            holds writes; its blobs take the rest.
+            pending writes get at least half of the budget left, so a cut sample still
+            holds writes, and all of it the blobs leave unused.
         active_threads: Expected concurrent/hot threads held in one saver process, used to
             size ``recommended_base_cache_bytes`` (default 64).
         thread_ids: Optional explicit sequence of thread IDs to analyze instead of sampling.
@@ -1221,13 +1221,18 @@ async def calibrate(
             )
             left = max_bytes - sampled_raw_bytes
             # Writes first, capped at half of what is left, so blobs cannot spend the
-            # whole cap before any write is read; blobs take the rest.
+            # whole cap before any write is read; blobs take the rest, and writes cut at
+            # half are read again with whatever the blobs left.
             write_rows, write_bytes, writes_cut = await _fetch_budgeted_rows(
                 conn, _sql.CALIBRATE_THREAD_WRITES_SQL, params, left // 2
             )
-            blob_rows, _, blobs_cut = await _fetch_budgeted_rows(
+            blob_rows, blob_bytes, blobs_cut = await _fetch_budgeted_rows(
                 conn, blobs_sql, params, left - write_bytes
             )
+            if writes_cut and not blobs_cut and left - blob_bytes > write_bytes:
+                write_rows, _, writes_cut = await _fetch_budgeted_rows(
+                    conn, _sql.CALIBRATE_THREAD_WRITES_SQL, params, left - blob_bytes
+                )
             if blobs_cut:
                 # Unpadded versions can sort a patch before its base; drop a patch whose
                 # base fell past the cut (bases are full copies, so one pass suffices).
@@ -1299,7 +1304,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=DEFAULT_MAX_BYTES,
         help=(
             "maximum decoded payload bytes to sample; the last thread is cut to its "
-            "earliest versions at this budget, its pending writes to at most half of "
+            "earliest versions at this budget; its pending writes get at least half of "
             "what is left (default: %(default)s, 128 MiB)"
         ),
     )
