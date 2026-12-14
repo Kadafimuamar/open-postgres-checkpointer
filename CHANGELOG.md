@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-14
+
 ### Fixed
 
 - `aget_tuple`'s latest-checkpoint read is no longer planned again on every call. Its page step
@@ -265,7 +267,8 @@ Found by review before the first release; no published version had them.
   transaction that locks the thread's head row first and deletes in a snapshot taken after the
   lock, at one more round trip per thread.
 
-[Unreleased]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.0.0...v1.1.0
