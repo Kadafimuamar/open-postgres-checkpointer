@@ -104,6 +104,7 @@ async def test_calibrate_on_opc_database_and_apply_recommended_config(
     capped_bytes = await calibrate(db, max_bytes=1)
     assert capped_bytes.corpus.threads_sampled == 1
     assert capped_bytes.corpus.truncated_by_bytes is True
+    assert capped_bytes.corpus.threads_skipped_by_bytes == 2
 
     explicit = await calibrate(db, thread_ids=["opc-chat-0", "opc-chat-2"])
     assert explicit.corpus.threads_sampled == 2
@@ -181,6 +182,7 @@ async def test_calibrate_max_bytes_cuts_pending_writes(db: str) -> None:
     capped = await calibrate(db, thread_ids=[tid], max_bytes=budget)
 
     assert capped.corpus.truncated_by_bytes is True
+    assert capped.corpus.writes_truncated_by_bytes is True
     assert capped.corpus.raw_write_bytes < budget + largest_write
 
 
@@ -210,6 +212,63 @@ async def test_calibrate_writes_past_an_exactly_spent_budget_are_truncated(
     )
 
     assert capped.corpus.truncated_by_bytes is True
+
+
+async def test_calibrate_capped_sample_still_counts_pending_writes(db: str) -> None:
+    """A thread whose blobs alone exceed ``max_bytes`` still has writes in the sample."""
+    tid = "opc-blob-heavy"
+    cfg: RunnableConfig = {"configurable": {"thread_id": tid}}
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        app = _long_reply_graph().compile(checkpointer=saver)
+        for turn in range(20):
+            await app.ainvoke(
+                {"messages": [{"role": "user", "content": f"turn-{turn} hello"}]}, cfg
+            )
+        latest = await saver.aget_tuple(cfg)
+        assert latest is not None
+        await saver.aput_writes(
+            latest.config,
+            [(f"c{i}", "pending write text. " * 50) for i in range(3)],
+            "t",
+        )
+    whole = await calibrate(db, thread_ids=[tid])
+
+    capped = await calibrate(
+        db, thread_ids=[tid], max_bytes=whole.corpus.raw_blob_bytes // 2
+    )
+
+    assert capped.corpus.writes_sampled > 0
+    assert capped.corpus.blobs_truncated_by_bytes is True
+
+
+async def test_calibrate_reads_a_write_heavy_thread_that_fits_the_cap_whole(
+    db: str,
+) -> None:
+    """Writes past half the cap are read whole when the blobs leave room for them."""
+    tid = "opc-write-heavy"
+    cfg: RunnableConfig = {"configurable": {"thread_id": tid}}
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        app = _long_reply_graph().compile(checkpointer=saver)
+        await app.ainvoke({"messages": [{"role": "user", "content": "hello"}]}, cfg)
+        latest = await saver.aget_tuple(cfg)
+        assert latest is not None
+        await saver.aput_writes(
+            latest.config,
+            [
+                (f"c{i}", f"write-{i} " + "pending write text. " * 500)
+                for i in range(10)
+            ],
+            "t",
+        )
+    whole = await calibrate(db, thread_ids=[tid])
+    max_bytes = whole.upstream_bytes + 1024
+    assert whole.corpus.raw_write_bytes > max_bytes // 2
+
+    capped = await calibrate(db, thread_ids=[tid], max_bytes=max_bytes)
+
+    assert capped.corpus.writes_sampled == whole.corpus.writes_sampled
+    assert capped.corpus.writes_truncated_by_bytes is False
+    assert capped.corpus.truncated_by_bytes is False
 
 
 async def _chain(saver: BaseCheckpointSaver[Any], thread: str, steps: range) -> None:

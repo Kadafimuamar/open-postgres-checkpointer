@@ -18,6 +18,7 @@
         - calibrate
         - CalibrationReport
         - CorpusStats
+        - ChannelBytes
         - StorageEstimate
         - DEFAULT_MAX_THREADS
         - DEFAULT_MAX_BYTES

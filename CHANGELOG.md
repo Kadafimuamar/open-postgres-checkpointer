@@ -6,6 +6,24 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `opc-calibrate` breaks the sampled bytes down by table, namespace kind (root or subgraph) and
+  channel, with decoded and projected stored bytes for each, so an operator can name the channel
+  that holds the bytes. The text report lists root and subgraph totals and the top ten channels;
+  `CorpusStats.channel_bytes` (a tuple of the new `ChannelBytes`) and `--json` list every one.
+  It also says what `--max-bytes` cut: `CorpusStats.blobs_truncated_by_bytes`,
+  `writes_truncated_by_bytes` and `threads_skipped_by_bytes`. Every existing field keeps its
+  meaning (#99).
+
+### Changed
+
+- `opc-calibrate` reads each thread's pending writes before its blobs, capped at half of the
+  `--max-bytes` budget left (and again with what the blobs leave unused, so a thread that fits
+  under the cap is read whole), so a sample the cap cuts still counts pending writes. Before, blobs
+  could spend the whole budget first: on the #55 soak database it sampled 0 writes. A corpus
+  without pending writes samples as before (#99).
+
 ### Fixed
 
 - Every checkpoint read (`aget_tuple`, `alist`, `aget_latest_tuples`) reads a checkpoint's
