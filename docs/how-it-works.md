@@ -664,6 +664,9 @@ query plans:
   `aget_channel_history` decode with `asyncio.to_thread` instead, so a long decode does not hold up
   live puts and reads. `aget_channel_values` and `aget_delta_channel_history` stay on the codec
   thread.
+- **Pending writes serialize on the event loop:** `aput_writes` serializes on the event loop and
+  hops to the codec thread only to compress a large call's writes
+  ([ADR-0049](adr/0049-small-pending-writes-on-the-event-loop.md)).
 - **Fewer codec hops & zero wasted copies:**
   - `aput` splits inline vs. blob channels in a single pass without copying the entire
     `channel_values` dict or populating unchanged blob entries (**−48.6%** in Python overhead) and
