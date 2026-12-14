@@ -9,7 +9,7 @@ five custom ones.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, LiteralString
 
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
@@ -24,6 +24,15 @@ pytestmark = pytest.mark.integration
 # Side rows of other threads. Without the probe's LIMIT the planner scans the whole table
 # from a few hundred rows; with it, a probe beats a scan from somewhere under a thousand.
 _OTHER_PATCHES = 5_000
+
+
+def _numbered(text: LiteralString) -> LiteralString:
+    """A read statement's thread, namespace and limit parameters as ``$1``-``$3``."""
+    return (
+        text.replace("%(thread_id)s", "$1")
+        .replace("%(checkpoint_ns)s", "$2")
+        .replace("%(limit)s", "$3")
+    )
 
 
 async def test_patch_lookup_probes_the_key(db: str) -> None:
@@ -69,28 +78,36 @@ async def test_patch_lookup_probes_the_key(db: str) -> None:
         )
         await conn.execute("VACUUM ANALYZE")
 
-        # aget_tuple sends GET_LATEST_SQL with limit 1; alist on a thread sends the same
-        # text with a page's limit
-        prepared = (
-            _sql.GET_LATEST_SQL.replace("%(thread_id)s", "$1")
-            .replace("%(checkpoint_ns)s", "$2")
-            .replace("%(limit)s", "$3")
+        # alist on a thread sends this text with a page's limit; aget_tuple sends
+        # GET_LATEST_SQL, the same read with a literal LIMIT 1
+        page = _sql.select_sql(
+            "thread_id = %(thread_id)s AND checkpoint_ns = %(checkpoint_ns)s"
         )
-        await conn.execute("PREPARE read_page (text, text, bigint) AS " + prepared)
+        await conn.execute(
+            "PREPARE read_page (text, text, bigint) AS " + _numbered(page)
+        )
+        await conn.execute(
+            "PREPARE read_latest (text, text, bigint) AS "
+            + _numbered(_sql.GET_LATEST_SQL)
+        )
         scans: list[str] = []
         for mode in ("force_generic_plan", "force_custom_plan"):
             await conn.execute(
                 sql.SQL("SET plan_cache_mode = {}").format(sql.Literal(mode))
             )
-            for limit in (1, _LIST_PAGE_SIZE):
+            for name, limit in (
+                ("read_page", 1),
+                ("read_page", _LIST_PAGE_SIZE),
+                ("read_latest", 1),
+            ):
                 cur = await conn.execute(
-                    sql.SQL(
-                        "EXPLAIN (COSTS OFF) EXECUTE read_page ('r', '', {})"
-                    ).format(sql.Literal(limit))
+                    sql.SQL("EXPLAIN (COSTS OFF) EXECUTE {} ('r', '', {})").format(
+                        sql.Identifier(name), sql.Literal(limit)
+                    )
                 )
                 plan = "\n".join(str(r[0]) for r in await cur.fetchall())
                 if "Seq Scan on opc_blob_patch" in plan:
-                    scans.append(f"{mode}, limit {limit}:\n{plan}")
+                    scans.append(f"{mode}, {name}, limit {limit}:\n{plan}")
         assert not scans, "\n\n".join(scans)
 
 
@@ -361,3 +378,48 @@ async def test_stale_base_recovery_on_a_thread_deleted_meanwhile_returns_none(
 
     assert sent == ["GET_LATEST_SKIP_SQL", "GET_LATEST_SQL"]
     assert got is None
+
+
+@pytest.mark.parametrize(
+    ("full_copies_only", "statement"),
+    [(False, "GET_LATEST_SKIP_SQL"), (True, "GET_LATEST_SQL")],
+)
+async def test_latest_read_keeps_a_generic_plan(
+    db: str, monkeypatch: pytest.MonkeyPatch, full_copies_only: bool, statement: str
+) -> None:
+    """After Postgres's 5 custom plans, a warm connection reuses the latest read's generic
+    plan. A ``LIMIT`` parameter there is guessed at a tenth of the thread, which priced the
+    generic plan far above the custom one, so every read was planned again (#88)."""
+    reads = 10
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(
+        db, max_size=1, full_copies_only=full_copies_only
+    ) as saver:
+        items = [f"turn-{i:04d}-payload-{i * 7919}" for i in range(100)]
+        last: Any = {"configurable": {"thread_id": "t", "checkpoint_ns": ""}}
+        for step in range(1, 101):
+            cp = empty_checkpoint()
+            cp["id"] = f"{step:04d}"
+            cp["channel_values"] = {
+                "m": [*items, *(f"appended-{j}" for j in range(step))]
+            }
+            cp["channel_versions"] = {"m": f"{step:04d}"}
+            last = await saver.aput(last, cp, {}, {"m": f"{step:04d}"})
+        async with await AsyncConnection.connect(db, autocommit=True) as other:
+            await other.execute("VACUUM ANALYZE")
+        sent = _record_reads(saver, monkeypatch)
+        for _ in range(reads):
+            await saver.aget_tuple(
+                {"configurable": {"thread_id": "t", "checkpoint_ns": ""}}
+            )
+        async with saver.pool.connection() as conn:
+            cur = await conn.execute(
+                """
+                SELECT generic_plans, custom_plans FROM pg_prepared_statements
+                WHERE statement LIKE '%%page AS MATERIALIZED%%'
+                  AND statement NOT LIKE '%%pg_prepared_statements%%'
+                """
+            )
+            plans = await cur.fetchall()
+
+    assert set(sent) == {statement}
+    assert plans == [(reads - 5, 5)]
