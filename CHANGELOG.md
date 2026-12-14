@@ -16,8 +16,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   thread from another table and expected it in every plan. Each step is now a primary-key
   probe. On a 2,400-checkpoint thread among 2,000 others, a delta-history walk went from
   2,880,000 rows compared to 2,400 key probes, a channel-history read from 5,760,000 rows read
-  to 2,400, and a 500-patch rehydrate batch from 136,000 to 500. The rows returned are
-  unchanged.
+  to 2,400, and a 500-patch rehydrate batch from 136,000 to 500. On the four-arm benchmark's
+  never-analysed `DeltaChannel` thread, `aget_delta_channel_history` takes 9.6 ms at the median
+  instead of 24.1 ms (two runs per side on two Coder nodes). The rows returned are unchanged.
 
 ## [1.2.1] - 2026-12-13
 
