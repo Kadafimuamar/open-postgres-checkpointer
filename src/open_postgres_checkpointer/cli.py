@@ -232,8 +232,10 @@ async def _sweep(
                 break
             if max_threads is not None and processed >= max_threads:
                 break
-            if report.swept == 0 and report.skipped == 0:
-                # Every candidate in the batch failed; stop instead of spinning.
+            if report.swept == 0:
+                # No thread was deleted in this batch (all candidates were locked,
+                # skipped, or failed); stop rather than spin or double-count locked
+                # rows — callers see more=true and retry on the next run.
                 break
 
         return SweepSummary(
@@ -326,13 +328,18 @@ def _build_parser() -> tuple[
         metavar="N",
         help=(
             "maximum idle threads to process in this invocation (default: unlimited; "
-            + "in --dry-run mode, bounds the single preview pass)"
+            + "in --dry-run mode, caps the single preview pass instead of --batch-size)"
         ),
     )
     sweep_parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="preview eligible idle threads in a single pass without deleting anything",
+        help=(
+            "preview eligible idle threads in a single pass capped at --max-threads "
+            + f"(or --batch-size, default {DEFAULT_SWEEP_BATCH_SIZE}, when --max-threads "
+            + "is omitted) without deleting anything; more=true means additional eligible "
+            + "threads remain beyond that count"
+        ),
     )
 
     # Listed in top-level --help; actual invocation is forwarded verbatim before parse_args.
@@ -430,17 +437,18 @@ def _run_sweep(args: argparse.Namespace, sweep_parser: argparse.ArgumentParser) 
 def main(argv: Sequence[str] | None = None) -> None:
     """Entry point for ``opc`` and ``python -m open_postgres_checkpointer``."""
     argv_list = list(sys.argv[1:] if argv is None else argv)
-    if argv_list:
-        head = argv_list[0]
+    fwd = argv_list[1:] if argv_list[:1] == ["--"] else argv_list
+    if fwd:
+        head = fwd[0]
         if head == "calibrate":
             from open_postgres_checkpointer import calibrate
 
-            _forward("calibrate", calibrate.main, argv_list[1:])
+            _forward("calibrate", calibrate.main, fwd[1:])
             return
         if head == "rehydrate":
             from open_postgres_checkpointer import rehydrate
 
-            _forward("rehydrate", rehydrate.main, argv_list[1:])
+            _forward("rehydrate", rehydrate.main, fwd[1:])
             return
 
     parser, setup_parser, sweep_parser = _build_parser()

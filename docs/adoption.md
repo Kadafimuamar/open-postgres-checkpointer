@@ -282,7 +282,9 @@ spec:
 ```
 
 Preview what a schedule would delete without mutating anything using
-`opc sweep --older-than 30d --max-threads 1000 --dry-run --json`.
+`opc sweep --older-than 30d --max-threads 1000 --dry-run --json`. `--dry-run` runs a single
+preview pass capped at `--max-threads` (or `--batch-size`, default `100`, when `--max-threads`
+is omitted); `more=true` means additional eligible threads remain beyond that count.
 
 ## Calibrating configuration from existing data
 

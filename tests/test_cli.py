@@ -350,12 +350,24 @@ def test_cli_sweep_dry_run_calls_once_without_looping(
     assert calls == [(timedelta(days=7), cli_module.DEFAULT_SWEEP_BATCH_SIZE, True)]
 
 
-def test_cli_sweep_stops_when_entire_batch_fails_to_avoid_infinite_loop(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("skipped", "failed"),
+    [
+        (0, 10),  # all candidates failed
+        (10, 0),  # all candidates skipped/locked
+        (3, 2),  # mixed skipped and failed
+    ],
+    ids=["all-failed", "all-skipped", "mixed-skipped-and-failed"],
+)
+def test_cli_sweep_stops_when_batch_deletes_nothing_to_avoid_infinite_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    skipped: int,
+    failed: int,
 ) -> None:
     calls = 0
 
-    class _AllFailSaver:
+    class _NoProgressSaver:
         async def asweep_expired(
             self,
             idle_for: timedelta,
@@ -365,13 +377,13 @@ def test_cli_sweep_stops_when_entire_batch_fails_to_avoid_infinite_loop(
         ) -> SweepReport:
             nonlocal calls
             calls += 1
-            return SweepReport(swept=0, skipped=0, failed=max_threads, more=True)
+            return SweepReport(swept=0, skipped=skipped, failed=failed, more=True)
 
     @asynccontextmanager
     async def fake_from_conn_string(
         *_a: Any, **_kw: Any
-    ) -> AsyncGenerator[_AllFailSaver]:
-        yield _AllFailSaver()
+    ) -> AsyncGenerator[_NoProgressSaver]:
+        yield _NoProgressSaver()
 
     monkeypatch.setattr(
         "open_postgres_checkpointer.aio.AsyncOpenPostgresCheckpointer.from_conn_string",
@@ -383,8 +395,8 @@ def test_cli_sweep_stops_when_entire_batch_fails_to_avoid_infinite_loop(
     assert calls == 1
     assert payload == {
         "swept": 0,
-        "skipped": 0,
-        "failed": 10,
+        "skipped": skipped,
+        "failed": failed,
         "more": True,
         "batches": 1,
         "dry_run": False,
@@ -481,6 +493,13 @@ def test_cli_forwards_calibrate_and_rehydrate_verbatim(
 
     cli_module.main(["rehydrate", "--dry-run", "--batch-bytes", "4096", "dbname=b"])
     assert seen_reh == [["--dry-run", "--batch-bytes", "4096", "dbname=b"]]
+
+    # Leading `--` still forwards cleanly instead of silently exiting 0
+    cli_module.main(["--", "calibrate", "--json", "dbname=c"])
+    assert seen_cal[-1] == ["--json", "dbname=c"]
+
+    cli_module.main(["--", "rehydrate", "--dry-run", "dbname=d"])
+    assert seen_reh[-1] == ["--dry-run", "dbname=d"]
 
     # Verify real --help forwarding works end-to-end without interception and sets subcommand prog
     monkeypatch.undo()
