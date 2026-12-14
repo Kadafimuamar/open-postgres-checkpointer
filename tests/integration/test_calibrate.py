@@ -325,6 +325,32 @@ async def test_calibrate_max_bytes_carries_unused_budget_to_later_threads(
     assert report.upstream_bytes == whole.upstream_bytes
 
 
+async def test_calibrate_max_bytes_reads_large_thread_first_corpus_whole(
+    db: str,
+) -> None:
+    """A corpus fitting under ``max_bytes`` is read whole even when its largest thread is
+    visited first and exceeds the initial ``max_bytes / N`` per-thread share."""
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        await _chain(saver, "b0", range(12))
+        await _chain(saver, "s1", range(2))
+        await _chain(saver, "s2", range(2))
+        await _chain(saver, "s3", range(2))
+    tids = ["b0", "s1", "s2", "s3"]
+    whole = await calibrate(db, thread_ids=tids)
+    big_only = await calibrate(db, thread_ids=["b0"])
+    max_bytes = whole.upstream_bytes + 1024
+    assert big_only.upstream_bytes > max_bytes // len(tids)
+
+    report = await calibrate(db, thread_ids=tids, max_bytes=max_bytes)
+
+    assert report.corpus.threads_sampled == len(tids)
+    assert report.corpus.truncated_by_bytes is False
+    assert report.corpus.blobs_truncated_by_bytes is False
+    assert report.corpus.writes_truncated_by_bytes is False
+    assert report.corpus.threads_skipped_by_bytes == 0
+    assert report.upstream_bytes == whole.upstream_bytes
+
+
 async def test_calibrate_cut_aligns_writes_and_blobs_to_common_checkpoint_prefix(
     db: str,
 ) -> None:

@@ -498,7 +498,7 @@ def test_align_thread_cut_trims_to_shared_checkpoint_prefix() -> None:
             "checkpoint_id": f"{i:04d}",
             "channel_versions": {"m": f"{i:04d}"},
         }
-        for i in range(1, 7)
+        for i in range(1, 11)
     ]
     blobs = [
         {
@@ -509,7 +509,7 @@ def test_align_thread_cut_trims_to_shared_checkpoint_prefix() -> None:
             "blob": b"x",
             "base_version": None,
         }
-        for i in range(1, 7)
+        for i in range(1, 11)
     ]
     writes = [
         {
@@ -521,84 +521,123 @@ def test_align_thread_cut_trims_to_shared_checkpoint_prefix() -> None:
             "type": "msgpack",
             "blob": b"w",
         }
-        for i in range(1, 7)
+        for i in range(1, 11)
     ]
 
-    # 1. Blob-heavy cut (blobs stopped at cp 0003, all 6 writes fetched): trims writes to <= 0003.
+    # 1. Blob-heavy cut (blobs 0001..0003 fetched, next_blob is 0004): trims writes to < 0004.
     b_out, w_out, b_cut, w_cut = align(
-        cps, blobs[:3], writes, blobs_cut=True, writes_cut=False
+        cps[:6], blobs[:3], writes[:6], next_blob=blobs[3], next_write=None
     )
     assert [r["version"] for r in b_out] == ["0001", "0002", "0003"]
     assert [r["checkpoint_id"] for r in w_out] == ["0001", "0002", "0003"]
     assert b_cut is True
     assert w_cut is True
 
-    # 2. Write-heavy cut on sparse/DeltaChannel blobs (blobs at cp 0001 and 0006, writes
-    # cut at cp 0004): drops blob at 0006 without trimming writes 0002..0004 back to 0001.
+    # 2. Write-heavy cut on sparse/DeltaChannel blobs (snapshots at 0001 and 0006, writes
+    # cut with next_write at 0005): drops blob at 0006 without trimming writes 0002..0004.
     sparse_blobs = [blobs[0], blobs[5]]
     b_out, w_out, b_cut, w_cut = align(
-        cps, sparse_blobs, writes[:4], blobs_cut=False, writes_cut=True
+        cps[:6], sparse_blobs, writes[:4], next_blob=None, next_write=writes[4]
     )
     assert [r["version"] for r in b_out] == ["0001"]
     assert [r["checkpoint_id"] for r in w_out] == ["0001", "0002", "0003", "0004"]
     assert b_cut is True
     assert w_cut is True
 
-    # 3. Multi-namespace blob cut: each namespace aligns to its own last fetched blob; a
-    # namespace without fetched blobs falls back to root's cutoff.
-    sub_cps = [
-        *cps,
-        {
-            "checkpoint_ns": "sub:a",
-            "checkpoint_id": "0005",
-            "channel_versions": {"m": "0001"},
-        },
-        {
-            "checkpoint_ns": "sub:a",
-            "checkpoint_id": "0006",
-            "channel_versions": {"m": "0002"},
-        },
-    ]
-    sub_blobs = [
-        *blobs[:2],  # root up to 0002
-        {
-            "checkpoint_ns": "sub:a",
-            "channel": "m",
-            "version": "0001",
-            "type": "msgpack",
-            "blob": b"x",
-            "base_version": None,
-        },
-    ]
-    sub_writes = [
-        *writes[:4],  # root 0001..0004
-        {**writes[4], "checkpoint_ns": "sub:a", "checkpoint_id": "0005"},
-        {**writes[5], "checkpoint_ns": "sub:a", "checkpoint_id": "0006"},
-        {**writes[0], "checkpoint_ns": "sub:nob", "checkpoint_id": "0002"},
-        {**writes[3], "checkpoint_ns": "sub:nob", "checkpoint_id": "0004"},
-    ]
-    _, w_out, b_cut, w_cut = align(
-        sub_cps, sub_blobs, sub_writes, blobs_cut=True, writes_cut=False
+    # 3. Sparse-blob / DeltaChannel thread under a blob cut (snapshots at 0001 and 0006,
+    # next_blob is 0006): intermediate writes 0002..0005 between last read and first unread
+    # snapshot are preserved, and writes at/after 0006 are trimmed.
+    b_out, w_out, b_cut, w_cut = align(
+        cps, [blobs[0]], writes, next_blob=blobs[5], next_write=None
     )
-    assert [(r["checkpoint_ns"], r["checkpoint_id"]) for r in w_out] == [
-        ("", "0001"),
-        ("", "0002"),
-        ("sub:a", "0005"),
-        ("sub:nob", "0002"),
+    assert [r["version"] for r in b_out] == ["0001"]
+    assert [r["checkpoint_id"] for r in w_out] == [
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
     ]
     assert b_cut is True
     assert w_cut is True
 
-    # 4. Uncut thread or missing checkpoints leaves rows untouched.
+    # When no writes exist at/after the first unread snapshot, writes_cut stays False.
+    _, w_out, b_cut, w_cut = align(
+        cps, [blobs[0]], writes[:5], next_blob=blobs[5], next_write=None
+    )
+    assert [r["checkpoint_id"] for r in w_out] == [
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+    ]
+    assert b_cut is True
+    assert w_cut is False
+
+    # 4. Multi-namespace blob cut: a subgraph whose blobs finished before next_blob keeps
+    # all its writes (even past root's cutoff checkpoint), while namespaces with versions
+    # >= next_blob are trimmed at their first unread checkpoint.
+    sub_cps = [
+        *cps[:6],
+        {
+            "checkpoint_ns": "sub:done",
+            "checkpoint_id": "0002",
+            "channel_versions": {"m": "0001"},
+        },
+        {
+            "checkpoint_ns": "sub:done",
+            "checkpoint_id": "0005",
+            "channel_versions": {"m": "0002"},
+        },
+        {
+            "checkpoint_ns": "sub:cut",
+            "checkpoint_id": "0003",
+            "channel_versions": {"m": "0003"},
+        },
+        {
+            "checkpoint_ns": "sub:cut",
+            "checkpoint_id": "0004",
+            "channel_versions": {"m": "0004"},
+        },
+    ]
+    sub_blobs = [
+        *blobs[:3],  # root 0001..0003; next_blob is root 0004
+        {**blobs[0], "checkpoint_ns": "sub:done", "version": "0001"},
+        {**blobs[1], "checkpoint_ns": "sub:done", "version": "0002"},
+        {**blobs[2], "checkpoint_ns": "sub:cut", "version": "0003"},
+    ]
+    sub_writes = [
+        *writes[:6],  # root 0001..0006
+        {**writes[1], "checkpoint_ns": "sub:done", "checkpoint_id": "0002"},
+        {**writes[4], "checkpoint_ns": "sub:done", "checkpoint_id": "0005"},
+        {**writes[2], "checkpoint_ns": "sub:cut", "checkpoint_id": "0003"},
+        {**writes[3], "checkpoint_ns": "sub:cut", "checkpoint_id": "0004"},
+    ]
+    _, w_out, b_cut, w_cut = align(
+        sub_cps, sub_blobs, sub_writes, next_blob=blobs[3], next_write=None
+    )
+    assert [(r["checkpoint_ns"], r["checkpoint_id"]) for r in w_out] == [
+        ("", "0001"),
+        ("", "0002"),
+        ("", "0003"),
+        ("sub:done", "0002"),
+        ("sub:done", "0005"),
+        ("sub:cut", "0003"),
+    ]
+    assert b_cut is True
+    assert w_cut is True
+
+    # 5. Uncut thread or missing checkpoints leaves rows untouched.
     b_out, w_out, b_cut, w_cut = align(
-        cps, blobs, writes, blobs_cut=False, writes_cut=False
+        cps[:6], blobs[:6], writes[:6], next_blob=None, next_write=None
     )
     assert len(b_out) == 6
     assert len(w_out) == 6
     assert b_cut is False
     assert w_cut is False
     b_out, w_out, b_cut, w_cut = align(
-        [], blobs[:2], writes, blobs_cut=True, writes_cut=False
+        [], blobs[:2], writes[:6], next_blob=blobs[2], next_write=None
     )
     assert len(b_out) == 2
     assert len(w_out) == 6

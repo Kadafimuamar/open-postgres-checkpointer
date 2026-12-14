@@ -18,17 +18,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `opc-calibrate` spreads `--max-bytes` across the selected threads (giving each thread an equal
-  share of the remaining budget so smaller threads leave their unused bytes for later ones) instead
-  of letting the first long thread consume the entire cap and skip the rest. When a thread is cut
-  by its share, its blobs and pending writes are trimmed to their common checkpoint prefix so
-  neither table is over-represented in `channel_bytes` or the storage estimates driving
-  `recommended_config` (#103).
-- `opc-calibrate` reads each thread's pending writes before its blobs, capped at half of the
-  `--max-bytes` budget left (and again with what the blobs leave unused, so a thread that fits
-  under the cap is read whole), so a sample the cap cuts still counts pending writes. Before, blobs
-  could spend the whole budget first: on the #55 soak database it sampled 0 writes. A corpus
-  without pending writes samples as before (#99).
+- `opc-calibrate` spreads `--max-bytes` across the selected threads instead of letting the first
+  long thread spend the whole cap and skip the rest, and redistributes any unused budget from
+  smaller threads to earlier cut threads so a corpus that fits under `--max-bytes` is read whole
+  regardless of thread order. Within each thread's share, pending writes are read before blobs
+  (capped at half of the share, and again with whatever blobs leave unused, so a cut sample still
+  counts pending writes instead of sampling 0 writes as on the #55 soak database); when a thread is
+  cut, blobs and pending writes are trimmed to their shared checkpoint prefix so neither table is
+  over-represented in `channel_bytes` or `recommended_config`. A corpus without pending writes
+  samples as before (#99, #103).
 
 ### Fixed
 
