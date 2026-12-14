@@ -214,8 +214,12 @@ A speed or disk claim about this saver records:
   whether or not autovacuum has reached the tables yet. Autovacuum stays on, so it can
   analyse them again during the timed turns. The
   never-analysed case is its own workload, `W-delta-nostats` (autovacuum off on its tables).
-  `core_set.py` and `large_threads.py` time their `get` reads (`_greenfield.timed_reads`)
-  after `POOL_SIZE` × 6 untimed ones, so no timed read is planned afresh after an `ANALYZE`.
+  Every harness that times the latest checkpoint's `get` (`_greenfield.timed_reads`:
+  `four_arm.py`, `list_index.py`, `turn_profile.py`, `core_set.py` and `large_threads.py`)
+  first runs `POOL_SIZE` × 6 untimed reads, so no timed read is planned afresh after an
+  `ANALYZE`; `core_set.py` warms its latest-state reads the same way. `core_set.py`
+  benchmark 4's history reads are not warmed: they run on a new saver, as a time-travelling
+  reader would.
   The `.out` header states the condition and the run record's `server.settings` the
   server's `autovacuum`;
 - **provenance:** a clean commit, an uncontended host, results in the ledger. A dirty or
@@ -246,6 +250,10 @@ the cells files are not committed: the `rep=<n>` lines of `four_arm.py.out` and 
 `steps=<n>` lines of `core_set.py.out`. A directory without exactly one run record is
 refused, and so is a repetition line it cannot read or one that names a metric twice (the
 `core_set.py` benchmark 6 lines committed before its elephant metrics got their own names).
+
+`get` latencies of a commit from before the untimed warm-up above are not comparable with
+later ones: that commit's timed reads include each pool connection's first plans after the
+`ANALYZE`. An A/B across that change measures the warm-up, not the fix.
 
 ### Detached runs on Coder
 

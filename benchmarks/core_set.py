@@ -426,6 +426,10 @@ async def thread(
                 continue
             disk = await _disk(uri, name, wl, n, empty)
             get_ms = await gf.timed_reads(saver)
+            # Untimed, as in timed_reads: a DeltaChannel state read also plans its history
+            # read, on every pool connection, so take each one past its custom plans first.
+            for _ in range(gf.POOL_SIZE * (gf.CUSTOM_PLANS + 1)):
+                await graph.aget_state(CONFIG)
             state_ms: list[float] = []
             for _ in range(gf.READ_SAMPLES):
                 t1 = time.perf_counter()
