@@ -6,6 +6,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `aget_channel_history`, `afork_thread` and `rehydrate` no longer read a whole thread at each
+  step. Their walks and value lookups joined the thread on its id plus a join column; a plan
+  that expects a thread to hold a few rows, which a generic plan does on a database of many
+  threads, read the thread's every row at each hop and filtered it, so a walk read hops times
+  the thread. Each step is now a primary-key probe: on a 2,400-checkpoint thread among 2,000
+  others a channel-history read went from 5,760,000 rows read to 2,400, and a 500-patch
+  rehydrate batch from 136,000 to 500. The rows returned are unchanged.
+
 ## [1.2.1] - 2026-12-13
 
 ### Changed

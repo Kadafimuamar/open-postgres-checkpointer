@@ -1070,12 +1070,20 @@ SELECT p.thread_id, p.checkpoint_ns, p.channel, p.version, p.base_version,
        f.type AS base_type, substring(f.blob FROM 1 FOR 18) AS base_head,
        octet_length(f.blob) AS base_stored
 FROM opc_blob_patch p
-JOIN checkpoint_blobs b
-  ON b.thread_id = p.thread_id AND b.checkpoint_ns = p.checkpoint_ns
- AND b.channel = p.channel AND b.version = p.version
-JOIN checkpoint_blobs f
-  ON f.thread_id = p.thread_id AND f.checkpoint_ns = p.checkpoint_ns
- AND f.channel = p.channel AND f.version = p.base_version
+-- a primary-key probe per patch for it and its base: a generic plan that guesses a thread
+-- at a few rows otherwise reads the thread's every stored value for each patch
+CROSS JOIN LATERAL (
+    SELECT blob FROM checkpoint_blobs
+    WHERE thread_id = p.thread_id AND checkpoint_ns = p.checkpoint_ns
+      AND channel = p.channel AND version = p.version
+    LIMIT 1
+) b
+CROSS JOIN LATERAL (
+    SELECT type, blob FROM checkpoint_blobs
+    WHERE thread_id = p.thread_id AND checkpoint_ns = p.checkpoint_ns
+      AND channel = p.channel AND version = p.base_version
+    LIMIT 1
+) f
 WHERE {after}
 ORDER BY p.thread_id, p.checkpoint_ns, p.channel, p.version
 LIMIT %s

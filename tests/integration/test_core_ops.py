@@ -41,6 +41,7 @@ from ._lifecycle import (
     fetch,
     messages,
     new_checkpoint,
+    rows_read,
     run_turns,
     stored_forms,
 )
@@ -385,20 +386,10 @@ async def test_list_without_a_namespace_reads_each_row_a_bounded_number_of_times
                     await cur.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + query, params)
                     explained = await cur.fetchone()
                 assert explained is not None
-                read += _checkpoint_rows_read(explained[0][0]["Plan"])
+                read += rows_read(explained[0][0]["Plan"], "checkpoints")
             # one pass for the keys and one probe per row listed; paging with the
             # cursor reads about rows * rows / (2 * page): 32,680 for the thread
             assert read <= 2 * rows, (where, read)
-
-
-def _checkpoint_rows_read(plan: dict[str, Any]) -> int:
-    """Rows the plan's scans of ``checkpoints`` read: returned or removed by a filter."""
-    own = 0
-    if plan.get("Relation Name") == "checkpoints":
-        own = (plan["Actual Rows"] + plan.get("Rows Removed by Filter", 0)) * plan[
-            "Actual Loops"
-        ]
-    return own + sum(_checkpoint_rows_read(p) for p in plan.get("Plans", []))
 
 
 # ── feature 4: delta history along the real parent chain ────────────────────

@@ -117,12 +117,17 @@ root_walk(depth, checkpoint_id, parent_checkpoint_id) AS (
   UNION ALL
     SELECT w.depth + 1, c.checkpoint_id, c.parent_checkpoint_id
     FROM root_walk w
-    JOIN checkpoints c
-      ON c.thread_id = %(source)s AND c.checkpoint_ns = ''
-     AND c.checkpoint_id = w.parent_checkpoint_id
-     -- base's lineage rule: an overwritten checkpoint can name a newer one as its parent,
-     -- which upstream's walk, paging downwards from the target, never reaches
-     AND c.checkpoint_id <= %(checkpoint_id)s
+    -- a primary-key probe per hop: a generic plan that guesses a thread at a few rows
+    -- otherwise reads every root checkpoint up to the fork point at every hop
+    CROSS JOIN LATERAL (
+        SELECT checkpoint_id, parent_checkpoint_id FROM checkpoints
+        WHERE thread_id = %(source)s AND checkpoint_ns = ''
+          AND checkpoint_id = w.parent_checkpoint_id
+          -- base's lineage rule: an overwritten checkpoint can name a newer one as its
+          -- parent, which upstream's walk, paging downwards from the target, never reaches
+          AND checkpoint_id <= %(checkpoint_id)s
+        LIMIT 1
+    ) c
     WHERE w.parent_checkpoint_id IS NOT NULL
       AND (
           w.depth < 256
@@ -250,12 +255,16 @@ WITH RECURSIVE walk(depth, checkpoint_id, parent_checkpoint_id, target) AS (
   UNION ALL
     SELECT w.depth + 1, c.checkpoint_id, c.parent_checkpoint_id, w.target
     FROM walk w
-    JOIN checkpoints c
-      ON c.thread_id = %(thread_id)s AND c.checkpoint_ns = %(checkpoint_ns)s
-     AND c.checkpoint_id = w.parent_checkpoint_id
-     -- as the base lineage walk (`_sql.py`): upstream never reaches an ancestor newer
-     -- than the target, which an overwritten checkpoint can name as its parent
-     AND c.checkpoint_id <= w.target
+    -- a primary-key probe per hop, as in FORK_THREAD_SQL's `root_walk`
+    CROSS JOIN LATERAL (
+        SELECT checkpoint_id, parent_checkpoint_id FROM checkpoints
+        WHERE thread_id = %(thread_id)s AND checkpoint_ns = %(checkpoint_ns)s
+          AND checkpoint_id = w.parent_checkpoint_id
+          -- as the base lineage walk (`_sql.py`): upstream never reaches an ancestor
+          -- newer than the target, which an overwritten checkpoint can name as its parent
+          AND checkpoint_id <= w.target
+        LIMIT 1
+    ) c
     WHERE w.parent_checkpoint_id IS NOT NULL
       AND (
           w.depth < 256
@@ -286,9 +295,13 @@ chain AS MATERIALIZED (
            c.metadata,
            coalesce(c.checkpoint ->> 'ts', '') AS created_at
     FROM hop h
-    JOIN checkpoints c
-      ON c.thread_id = %(thread_id)s AND c.checkpoint_ns = %(checkpoint_ns)s
-     AND c.checkpoint_id = h.checkpoint_id
+    -- a primary-key probe per hop, as in `walk`
+    CROSS JOIN LATERAL (
+        SELECT checkpoint_id, parent_checkpoint_id, checkpoint, metadata FROM checkpoints
+        WHERE thread_id = %(thread_id)s AND checkpoint_ns = %(checkpoint_ns)s
+          AND checkpoint_id = h.checkpoint_id
+        LIMIT 1
+    ) c
 ),
 vers AS MATERIALIZED (
     SELECT DISTINCT version FROM chain WHERE version IS NOT NULL
