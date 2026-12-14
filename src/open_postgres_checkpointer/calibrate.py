@@ -42,9 +42,10 @@ if TYPE_CHECKING:
 DEFAULT_MAX_THREADS: Final = 100
 """Default cap on distinct threads sampled when ``thread_ids`` is not given."""
 DEFAULT_MAX_BYTES: Final = 128 * 1024 * 1024
-"""Default cap on decoded raw bytes sampled (128 MiB); sampling stops at this budget,
-cutting the last thread to its earliest versions. Each thread's pending writes get at
-least half of the budget left when it is read, and all of it the blobs leave unused."""
+"""Default cap on decoded raw bytes sampled (128 MiB), spread across the selected
+threads (unused budget from smaller threads carries forward to later ones). When a
+thread is cut by its share, its blobs and pending writes are trimmed to their common
+checkpoint prefix."""
 DEFAULT_ACTIVE_THREADS: Final = 64
 """Default expected hot/concurrent threads per saver process, used to size
 ``base_cache_bytes``."""
@@ -246,8 +247,8 @@ class CorpusStats:
     raw_write_bytes: int
     """Total decoded serde bytes across sampled pending writes."""
     truncated_by_bytes: bool
-    """Whether sampling stopped at ``max_bytes``, cutting the last thread to its earliest
-    versions."""
+    """Whether ``max_bytes`` cut one or more sampled threads or left selected threads
+    unread."""
     p50_blob_bytes: int
     """Median decoded blob size in bytes."""
     p95_blob_bytes: int
@@ -1010,6 +1011,106 @@ class _Calibrator:
         )
 
 
+def _drop_dangling_patches(
+    blob_rows: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Drop patches whose base fell past a cut (bases are full copies, so one pass
+    suffices)."""
+    fetched = {(r["checkpoint_ns"], r["channel"], r["version"]) for r in blob_rows}
+    return [
+        r
+        for r in blob_rows
+        if r["base_version"] is None
+        or (r["checkpoint_ns"], r["channel"], r["base_version"]) in fetched
+    ]
+
+
+def _align_thread_cut(
+    checkpoint_rows: Sequence[Mapping[str, Any]],
+    blob_rows: Sequence[Mapping[str, Any]],
+    write_rows: Sequence[Mapping[str, Any]],
+    *,
+    blobs_cut: bool,
+    writes_cut: bool,
+) -> tuple[Sequence[Mapping[str, Any]], Sequence[Mapping[str, Any]], bool, bool]:
+    """Drop dangling patches and trim a cut thread's blobs and writes to their shared
+    checkpoint prefix.
+
+    When ``--max-bytes`` cuts one cursor before the end of the thread, the other cursor may
+    have read far ahead of it, skewing writes-vs-blobs shares in ``channel_bytes`` and in
+    the totals driving ``recommended_config``. Uses ``checkpoint_rows`` (ordered by
+    ``checkpoint_ns, checkpoint_id ASC``) to map each ``(ns, channel, version)`` to the
+    earliest checkpoint referencing it, then trims blobs against ``writes`` when writes
+    were cut and trims writes per namespace against ``blobs`` when blobs were cut.
+    """
+    if not (blobs_cut or writes_cut):
+        return blob_rows, write_rows, blobs_cut, writes_cut
+
+    blobs: Sequence[Mapping[str, Any]] = (
+        _drop_dangling_patches(blob_rows) if blobs_cut else blob_rows
+    )
+    writes: Sequence[Mapping[str, Any]] = write_rows
+    if not checkpoint_rows:
+        return blobs, writes, blobs_cut, writes_cut
+
+    first_cp: dict[tuple[str, str, str], str] = {}
+    for cp in checkpoint_rows:
+        ns: str = cp["checkpoint_ns"]
+        cp_id: str = cp["checkpoint_id"]
+        cv = cp["channel_versions"]
+        if not isinstance(cv, Mapping):
+            continue
+        for channel, version_obj in cast("Mapping[Any, Any]", cv).items():
+            first_cp.setdefault((ns, str(channel), str(version_obj)), cp_id)
+
+    # Record each namespace's fetched blob cutoff before write-trimming drops any blobs
+    # (so a sparse-blob / DeltaChannel thread whose blobs were not cut by the blob cursor
+    # does not trim writes back to an earlier snapshot).
+    orig_blobs_cut = blobs_cut
+    blob_cutoff_by_ns: dict[str, str] = {}
+    if orig_blobs_cut:
+        for r in blobs:
+            ns = r["checkpoint_ns"]
+            cp_id_opt = first_cp.get((ns, r["channel"], r["version"]))
+            if cp_id_opt is not None:
+                prev = blob_cutoff_by_ns.get(ns)
+                if prev is None or cp_id_opt > prev:
+                    blob_cutoff_by_ns[ns] = cp_id_opt
+
+    if writes_cut and writes:
+        # CALIBRATE_THREAD_WRITES_SQL orders by checkpoint_id ASC, so every unread write
+        # has checkpoint_id >= write_cutoff.
+        write_cutoff: str = writes[-1]["checkpoint_id"]
+        kept_blobs = [
+            r
+            for r in blobs
+            if (cp := first_cp.get((r["checkpoint_ns"], r["channel"], r["version"])))
+            is None
+            or cp <= write_cutoff
+        ]
+        if len(kept_blobs) < len(blobs):
+            blobs = _drop_dangling_patches(kept_blobs)
+            blobs_cut = True
+
+    if orig_blobs_cut and blob_cutoff_by_ns:
+        fallback_cutoff = (
+            blob_cutoff_by_ns[""]
+            if "" in blob_cutoff_by_ns
+            else max(blob_cutoff_by_ns.values())
+        )
+        kept_writes = [
+            w
+            for w in writes
+            if w["checkpoint_id"]
+            <= blob_cutoff_by_ns.get(w["checkpoint_ns"], fallback_cutoff)
+        ]
+        if len(kept_writes) < len(writes):
+            writes = kept_writes
+            writes_cut = True
+
+    return blobs, writes, blobs_cut, writes_cut
+
+
 async def _fetch_rows(
     conn: AsyncConnection[Any],
     query: LiteralString,
@@ -1124,10 +1225,11 @@ async def calibrate(
         max_threads: Maximum distinct threads to sample when ``thread_ids`` is omitted
             (also caps distinct threads collected from ``thread_query``; default 100).
         max_bytes: Maximum decoded payload bytes to sample across threads (default 128 MiB).
-            Sampling stops at this budget, cutting the last thread to its earliest
-            versions, so memory is a small multiple of ``max_bytes``. Each thread's
-            pending writes get at least half of the budget left, so a cut sample still
-            holds writes, and all of it the blobs leave unused.
+            Spread across the selected threads (splitting the remaining budget across the
+            remaining threads so smaller threads leave their unused share for later ones),
+            keeping memory a small multiple of ``max_bytes``. Within each thread's share,
+            pending writes get at least half and whatever blobs leave unused; when a thread
+            is cut, blobs and pending writes are trimmed to their common checkpoint prefix.
         active_threads: Expected concurrent/hot threads held in one saver process, used to
             size ``recommended_base_cache_bytes`` (default 64).
         thread_ids: Optional explicit sequence of thread IDs to analyze instead of sampling.
@@ -1220,36 +1322,43 @@ async def calibrate(
                 conn, _sql.CALIBRATE_THREAD_CHECKPOINTS_SQL, params
             )
             left = max_bytes - sampled_raw_bytes
-            # Writes first, capped at half of what is left, so blobs cannot spend the
-            # whole cap before any write is read; blobs take the rest, and writes cut at
-            # half are read again with whatever the blobs left.
+            thread_budget = max(1, left // (len(sampled_ids) - idx))
+            # Writes first, capped at half of this thread's share, so blobs cannot spend
+            # the whole share before any write is read; blobs take the rest, and writes cut
+            # at half are read again with whatever the blobs left.
             write_rows, write_bytes, writes_cut = await _fetch_budgeted_rows(
-                conn, _sql.CALIBRATE_THREAD_WRITES_SQL, params, left // 2
+                conn, _sql.CALIBRATE_THREAD_WRITES_SQL, params, thread_budget // 2
             )
             blob_rows, blob_bytes, blobs_cut = await _fetch_budgeted_rows(
-                conn, blobs_sql, params, left - write_bytes
+                conn, blobs_sql, params, thread_budget - write_bytes
             )
-            if writes_cut and not blobs_cut and left - blob_bytes > write_bytes:
+            if (
+                writes_cut
+                and not blobs_cut
+                and thread_budget - blob_bytes > write_bytes
+            ):
                 write_rows, _, writes_cut = await _fetch_budgeted_rows(
-                    conn, _sql.CALIBRATE_THREAD_WRITES_SQL, params, left - blob_bytes
+                    conn,
+                    _sql.CALIBRATE_THREAD_WRITES_SQL,
+                    params,
+                    thread_budget - blob_bytes,
                 )
-            if blobs_cut:
-                # Unpadded versions can sort a patch before its base; drop a patch whose
-                # base fell past the cut (bases are full copies, so one pass suffices).
-                fetched = {
-                    (r["checkpoint_ns"], r["channel"], r["version"]) for r in blob_rows
-                }
-                blob_rows = [
-                    r
-                    for r in blob_rows
-                    if r["base_version"] is None
-                    or (r["checkpoint_ns"], r["channel"], r["base_version"]) in fetched
-                ]
+            aligned_blobs, aligned_writes, blobs_cut, writes_cut = _align_thread_cut(
+                checkpoint_rows,
+                blob_rows,
+                write_rows,
+                blobs_cut=blobs_cut,
+                writes_cut=writes_cut,
+            )
             blobs_truncated |= blobs_cut
             writes_truncated |= writes_cut
             truncated_by_bytes |= blobs_cut or writes_cut
             thread_bytes = await asyncio.to_thread(
-                calibrator.process_thread, tid, checkpoint_rows, blob_rows, write_rows
+                calibrator.process_thread,
+                tid,
+                checkpoint_rows,
+                aligned_blobs,
+                aligned_writes,
             )
             sampled_raw_bytes += thread_bytes
             if sampled_raw_bytes >= max_bytes and (
@@ -1303,9 +1412,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         type=int,
         default=DEFAULT_MAX_BYTES,
         help=(
-            "maximum decoded payload bytes to sample; the last thread is cut to its "
-            "earliest versions at this budget; its pending writes get at least half of "
-            "what is left (default: %(default)s, 128 MiB)"
+            "maximum decoded payload bytes to sample, spread across selected threads "
+            "(unused share from smaller threads carries forward); cut threads trim blobs "
+            "and pending writes to their common checkpoint prefix "
+            "(default: %(default)s, 128 MiB)"
         ),
     )
     parser.add_argument(

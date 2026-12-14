@@ -488,6 +488,124 @@ def test_text_report_names_what_the_cap_cut_and_the_top_channels() -> None:
     assert "writes subgraph messages" in text
 
 
+def test_align_thread_cut_trims_to_shared_checkpoint_prefix() -> None:
+    """``_align_thread_cut`` keeps blobs and pending writes on the same checkpoint prefix
+    for blob-heavy, write-heavy, sparse-blob (DeltaChannel), and multi-namespace cuts."""
+    align = calibrate_module._align_thread_cut
+    cps = [
+        {
+            "checkpoint_ns": "",
+            "checkpoint_id": f"{i:04d}",
+            "channel_versions": {"m": f"{i:04d}"},
+        }
+        for i in range(1, 7)
+    ]
+    blobs = [
+        {
+            "checkpoint_ns": "",
+            "channel": "m",
+            "version": f"{i:04d}",
+            "type": "msgpack",
+            "blob": b"x",
+            "base_version": None,
+        }
+        for i in range(1, 7)
+    ]
+    writes = [
+        {
+            "checkpoint_ns": "",
+            "checkpoint_id": f"{i:04d}",
+            "task_id": "t",
+            "idx": 0,
+            "channel": "m",
+            "type": "msgpack",
+            "blob": b"w",
+        }
+        for i in range(1, 7)
+    ]
+
+    # 1. Blob-heavy cut (blobs stopped at cp 0003, all 6 writes fetched): trims writes to <= 0003.
+    b_out, w_out, b_cut, w_cut = align(
+        cps, blobs[:3], writes, blobs_cut=True, writes_cut=False
+    )
+    assert [r["version"] for r in b_out] == ["0001", "0002", "0003"]
+    assert [r["checkpoint_id"] for r in w_out] == ["0001", "0002", "0003"]
+    assert b_cut is True
+    assert w_cut is True
+
+    # 2. Write-heavy cut on sparse/DeltaChannel blobs (blobs at cp 0001 and 0006, writes
+    # cut at cp 0004): drops blob at 0006 without trimming writes 0002..0004 back to 0001.
+    sparse_blobs = [blobs[0], blobs[5]]
+    b_out, w_out, b_cut, w_cut = align(
+        cps, sparse_blobs, writes[:4], blobs_cut=False, writes_cut=True
+    )
+    assert [r["version"] for r in b_out] == ["0001"]
+    assert [r["checkpoint_id"] for r in w_out] == ["0001", "0002", "0003", "0004"]
+    assert b_cut is True
+    assert w_cut is True
+
+    # 3. Multi-namespace blob cut: each namespace aligns to its own last fetched blob; a
+    # namespace without fetched blobs falls back to root's cutoff.
+    sub_cps = [
+        *cps,
+        {
+            "checkpoint_ns": "sub:a",
+            "checkpoint_id": "0005",
+            "channel_versions": {"m": "0001"},
+        },
+        {
+            "checkpoint_ns": "sub:a",
+            "checkpoint_id": "0006",
+            "channel_versions": {"m": "0002"},
+        },
+    ]
+    sub_blobs = [
+        *blobs[:2],  # root up to 0002
+        {
+            "checkpoint_ns": "sub:a",
+            "channel": "m",
+            "version": "0001",
+            "type": "msgpack",
+            "blob": b"x",
+            "base_version": None,
+        },
+    ]
+    sub_writes = [
+        *writes[:4],  # root 0001..0004
+        {**writes[4], "checkpoint_ns": "sub:a", "checkpoint_id": "0005"},
+        {**writes[5], "checkpoint_ns": "sub:a", "checkpoint_id": "0006"},
+        {**writes[0], "checkpoint_ns": "sub:nob", "checkpoint_id": "0002"},
+        {**writes[3], "checkpoint_ns": "sub:nob", "checkpoint_id": "0004"},
+    ]
+    _, w_out, b_cut, w_cut = align(
+        sub_cps, sub_blobs, sub_writes, blobs_cut=True, writes_cut=False
+    )
+    assert [(r["checkpoint_ns"], r["checkpoint_id"]) for r in w_out] == [
+        ("", "0001"),
+        ("", "0002"),
+        ("sub:a", "0005"),
+        ("sub:nob", "0002"),
+    ]
+    assert b_cut is True
+    assert w_cut is True
+
+    # 4. Uncut thread or missing checkpoints leaves rows untouched.
+    b_out, w_out, b_cut, w_cut = align(
+        cps, blobs, writes, blobs_cut=False, writes_cut=False
+    )
+    assert len(b_out) == 6
+    assert len(w_out) == 6
+    assert b_cut is False
+    assert w_cut is False
+    b_out, w_out, b_cut, w_cut = align(
+        [], blobs[:2], writes, blobs_cut=True, writes_cut=False
+    )
+    assert len(b_out) == 2
+    assert len(w_out) == 6
+    assert b_cut is True
+    assert w_cut is False
+
+
 # ── API validation & CLI tests ──────────────────────────────────────────────────────────
 
 

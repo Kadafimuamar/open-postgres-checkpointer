@@ -228,20 +228,22 @@ opc-calibrate --max-threads 200 --active-threads 128 --json
 `opc-calibrate` decodes any existing `opc:` rows back to raw serde bytes, replays each sampled
 channel history through the real zstd compressor and patcher while accounting for `opc_blob_patch`
 heap and B-tree index overhead, and never writes to the database (`--thread-query` executes inside
-`SET TRANSACTION READ ONLY` via a server-side cursor). Sampling stops at `--max-bytes` of decoded
-bytes, cutting the last thread to its earliest versions, so memory stays a small multiple of
-`--max-bytes`. Each thread's pending writes get at least half of the budget left when it is read,
-and all of it that its blobs leave unused, so a cut sample still holds pending writes and a thread
-that fits under the cap is read whole; the report says what the cap cut (blobs, writes, threads
-left unread).
+`SET TRANSACTION READ ONLY` via a server-side cursor). Sampling spreads `--max-bytes` of decoded
+bytes across the selected threads (splitting the remaining budget across the remaining threads so
+smaller threads leave their unused share for later ones), keeping memory a small multiple of
+`--max-bytes`. Within each thread's share, pending writes get at least half and whatever its blobs
+leave unused, so a thread that fits under its share is read whole. When the cap cuts a thread's
+blobs or pending writes, both are trimmed to their shared checkpoint prefix so neither table is
+over-represented in the cut sample; the report says what the cap cut (blobs, writes, threads left
+unread).
 
 The report also breaks the sampled bytes down by table (blobs or pending writes), namespace kind
 (`root` for the empty `checkpoint_ns`, `subgraph` for any other) and channel. Each row shows its
 decoded bytes, which are what upstream stores, and its projected stored bytes under the
 recommended configuration. The text output gives root and subgraph totals and the ten channels
 with the most stored bytes; `--json` and `CorpusStats.channel_bytes` list every channel. The
-breakdown describes the sample: when `--max-bytes` cut it, it covers the earliest versions of the
-threads read, not the whole database.
+breakdown describes the sample: when `--max-bytes` cut a thread, it covers the shared early
+checkpoint prefix of each cut thread, not the whole database.
 
 From Python ([API reference](api-reference.md#open_postgres_checkpointer.calibrate)):
 

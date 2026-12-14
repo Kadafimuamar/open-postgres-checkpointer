@@ -271,6 +271,109 @@ async def test_calibrate_reads_a_write_heavy_thread_that_fits_the_cap_whole(
     assert capped.corpus.truncated_by_bytes is False
 
 
+async def test_calibrate_max_bytes_spreads_across_multiple_large_threads(
+    db: str,
+) -> None:
+    """``max_bytes`` spreads across sampled threads so one long thread does not starve the
+    rest of the sample."""
+    tids = [f"opc-spread-{i}" for i in range(4)]
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        app = _long_reply_graph().compile(checkpointer=saver)
+        for tid in tids:
+            cfg: RunnableConfig = {"configurable": {"thread_id": tid}}
+            for turn in range(12):
+                await app.ainvoke(
+                    {"messages": [{"role": "user", "content": f"{tid}-turn-{turn}"}]},
+                    cfg,
+                )
+    one_thread = await calibrate(db, thread_ids=[tids[0]])
+    # Budget equals one thread's full size: without spreading, thread 0 consumes all of it
+    # and skips the other 3 threads.
+    capped = await calibrate(db, thread_ids=tids, max_bytes=one_thread.upstream_bytes)
+
+    assert capped.corpus.threads_sampled == len(tids)
+    assert capped.corpus.threads_skipped_by_bytes == 0
+    assert capped.corpus.truncated_by_bytes is True
+    assert capped.corpus.blobs_truncated_by_bytes is True
+
+
+async def test_calibrate_max_bytes_carries_unused_budget_to_later_threads(
+    db: str,
+) -> None:
+    """Small threads read whole leave their unused share of ``max_bytes`` for larger later
+    threads, so a multi-thread corpus fitting under ``max_bytes`` is read whole."""
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        await _chain(saver, "s0", range(2))
+        await _chain(saver, "s1", range(2))
+        await _chain(saver, "s2", range(2))
+        await _chain(saver, "s3", range(10))
+    tids = ["s0", "s1", "s2", "s3"]
+    whole = await calibrate(db, thread_ids=tids)
+    # Large thread s3 alone exceeds max_bytes / 4, so it fits uncut only because s0..s2
+    # leave their unused budget for it.
+    s3_only = await calibrate(db, thread_ids=["s3"])
+    max_bytes = whole.upstream_bytes + 1024
+    assert s3_only.upstream_bytes > max_bytes // len(tids)
+
+    report = await calibrate(db, thread_ids=tids, max_bytes=max_bytes)
+
+    assert report.corpus.threads_sampled == len(tids)
+    assert report.corpus.truncated_by_bytes is False
+    assert report.corpus.blobs_truncated_by_bytes is False
+    assert report.corpus.writes_truncated_by_bytes is False
+    assert report.corpus.threads_skipped_by_bytes == 0
+    assert report.upstream_bytes == whole.upstream_bytes
+
+
+async def test_calibrate_cut_aligns_writes_and_blobs_to_common_checkpoint_prefix(
+    db: str,
+) -> None:
+    """When ``max_bytes`` cuts a thread, blobs and pending writes are trimmed to the same
+    checkpoint prefix in both blob-heavy and write-heavy threads."""
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        # Blob-heavy thread: 20 checkpoints, each with a large blob (~6 KB+) and one small write.
+        await _chain(saver, "bh", range(20))
+        for i in range(20):
+            await saver.aput_writes(
+                config("bh", f"{i:03}"), [("w", f"small-write-{i:03}")], "task"
+            )
+        # Write-heavy thread: 20 checkpoints, each with a small blob (list so LangGraph
+        # stores it in checkpoint_blobs instead of inline) and one large write (~6 KB).
+        for i in range(20):
+            ver = f"{i + 1:04}"
+            await saver.aput(
+                config("wh", f"{i - 1:03}" if i else None),
+                new_checkpoint(f"{i:03}", {"m": [f"small-blob-{i:03}"]}, {"m": ver}),
+                META,
+                {"m": ver},
+            )
+            await saver.aput_writes(
+                config("wh", f"{i:03}"), [("w", messages(20))], "task"
+            )
+
+    bh_whole = await calibrate(db, thread_ids=["bh"])
+    assert bh_whole.corpus.blobs_sampled == 20
+    assert bh_whole.corpus.writes_sampled == 20
+    bh_capped = await calibrate(
+        db, thread_ids=["bh"], max_bytes=bh_whole.corpus.raw_blob_bytes // 3
+    )
+    assert bh_capped.corpus.blobs_truncated_by_bytes is True
+    assert bh_capped.corpus.writes_truncated_by_bytes is True
+    assert 0 < bh_capped.corpus.blobs_sampled < 20
+    assert bh_capped.corpus.writes_sampled == bh_capped.corpus.blobs_sampled
+
+    wh_whole = await calibrate(db, thread_ids=["wh"])
+    assert wh_whole.corpus.blobs_sampled == 20
+    assert wh_whole.corpus.writes_sampled == 20
+    wh_capped = await calibrate(
+        db, thread_ids=["wh"], max_bytes=wh_whole.corpus.raw_write_bytes // 3
+    )
+    assert wh_capped.corpus.writes_truncated_by_bytes is True
+    assert wh_capped.corpus.blobs_truncated_by_bytes is True
+    assert 0 < wh_capped.corpus.writes_sampled < 20
+    assert wh_capped.corpus.blobs_sampled == wh_capped.corpus.writes_sampled
+
+
 async def _chain(saver: BaseCheckpointSaver[Any], thread: str, steps: range) -> None:
     """Checkpoints ``steps`` of ``thread``, each a step on from the last, holding a list
     ``m`` one ~300 B message longer (~6 KB on, past the patch floor): the same values
