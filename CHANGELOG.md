@@ -6,12 +6,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-13
+
 ### Changed
 
 - `adelete_thread`, `aprune`, `adelete_for_runs` and `asweep_expired` forget a thread's held
   bases through the base cache's per-namespace index instead of scanning every held base: with
   10,000 bases held, dropping one thread takes about 21 µs instead of 315 µs on the event loop
   (#49).
+
+### Fixed
+
+- `aget_delta_channel_history` (and `aprune`'s chain walk) no longer reads every stored value of
+  the thread at each checkpoint it walks past. Without fresh planner statistics Postgres ran the
+  walk's seed check as a hash of the thread's whole `checkpoint_blobs`, rebuilt at every hop, so
+  a history read grew with hops times the thread's values; it is now one key probe per hop. The
+  rows returned are unchanged (#47).
 
 ## [1.2.0] - 2026-12-13
 
@@ -43,11 +53,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `aget_tuple` on the root namespace (ADR-0047), so an `aput_writes` from one of their configs is
   fenced instead of unfenced. Each read mints a new claim id, so compare tuples from two reads
   without `__opc_head`.
-- `aget_delta_channel_history` (and `aprune`'s chain walk) no longer reads every stored value of
-  the thread at each checkpoint it walks past. Without fresh planner statistics Postgres ran the
-  walk's seed check as a hash of the thread's whole `checkpoint_blobs`, rebuilt at every hop, so
-  a history read grew with hops times the thread's values; it is now one key probe per hop. The
-  rows returned are unchanged (#47).
 
 ## [1.1.0] - 2026-12-12
 
@@ -242,7 +247,8 @@ Found by review before the first release; no published version had them.
   transaction that locks the thread's head row first and deletes in a snapshot taken after the
   lock, at one more round trip per thread.
 
-[Unreleased]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/davidallada/open-postgres-checkpointer/compare/v1.0.0rc2...v1.0.0
