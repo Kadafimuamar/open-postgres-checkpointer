@@ -1,0 +1,183 @@
+server: PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit | default_toast_compression=pglz
+pool size: 8 connections on every pooled arm
+index: CREATE INDEX CONCURRENTLY IF NOT EXISTS
+    opc_checkpoints_root_latest ON checkpoints (checkpoint_id DESC, thread_id DESC)
+    WHERE checkpoint_ns = ''
+EMPTY upstream                 schema bytes after setup + VACUUM=131,072
+EMPTY upstream pipeline        schema bytes after setup + VACUUM=131,072
+EMPTY ours                     schema bytes after setup + VACUUM=237,568
+EMPTY upstream+root_idx        schema bytes after setup + VACUUM=139,264
+EMPTY upstream pipeline+root_idx schema bytes after setup + VACUUM=139,264
+EMPTY ours+root_idx            schema bytes after setup + VACUUM=245,760
+
+## Sequential — one thread, N=400 turns
+W-graph  N=400   rep=0 upstream  total=   66,134,016 blobs=   63,823,872 writes=    974,848 ckpts= 1,277,952 payload=   61,975,850 toast='pglz' seed=   15.1s puts=900 put_mean=10.60ms put_p50/p95(last50)=13.02/24.89ms get_p50/p95=10.40/15.68ms state_p50/p95=10.33/23.17ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=0 upstream+root_idx total=   66,289,664 blobs=   63,799,296 writes=    958,464 ckpts= 1,474,560 payload=   61,976,062 toast='pglz' seed=   14.1s puts=900 put_mean=9.88ms put_p50/p95(last50)=14.23/26.07ms get_p50/p95=12.09/20.13ms state_p50/p95=9.80/14.51ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=0 upstream pipeline total=   65,929,216 blobs=   63,692,800 writes=    925,696 ckpts= 1,253,376 payload=   61,975,906 toast='pglz' seed=   10.3s puts=900 put_mean=7.26ms put_p50/p95(last50)=11.72/23.78ms get_p50/p95=9.82/11.94ms state_p50/p95=9.79/13.80ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=0 upstream pipeline+root_idx total=   66,093,056 blobs=   63,692,800 writes=    925,696 ckpts= 1,417,216 payload=   61,976,182 toast='pglz' seed=   11.0s puts=900 put_mean=7.56ms put_p50/p95(last50)=11.53/18.41ms get_p50/p95=8.20/10.80ms state_p50/p95=8.95/12.31ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=0 ours      total=    9,699,328 blobs=    7,053,312 writes=    819,200 ckpts= 1,277,952 payload=    7,187,343 toast='(none: stored inline, uncompressed)' seed=    7.5s puts=900 put_mean=4.19ms put_p50/p95(last50)=4.74/6.12ms get_p50/p95=7.06/7.57ms state_p50/p95=7.87/10.38ms blob_types={'opc:zstd:msgpack': 425, 'opc:zstd-patch:msgpack': 775}
+W-graph  N=400   rep=0 ours+root_idx total=    9,904,128 blobs=    7,061,504 writes=    835,584 ckpts= 1,458,176 payload=    7,187,271 toast='(none: stored inline, uncompressed)' seed=    8.7s puts=900 put_mean=4.78ms put_p50/p95(last50)=5.32/13.57ms get_p50/p95=7.33/13.60ms state_p50/p95=7.95/15.30ms blob_types={'opc:zstd:msgpack': 425, 'opc:zstd-patch:msgpack': 775}
+W-graph  N=400   rep=1 upstream+root_idx total=   66,322,432 blobs=   63,823,872 writes=    974,848 ckpts= 1,466,368 payload=   61,975,850 toast='pglz' seed=   14.4s puts=900 put_mean=10.05ms put_p50/p95(last50)=12.53/23.55ms get_p50/p95=9.55/15.26ms state_p50/p95=9.10/14.31ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=1 upstream pipeline total=   65,921,024 blobs=   63,692,800 writes=    917,504 ckpts= 1,253,376 payload=   61,975,942 toast='pglz' seed=   11.0s puts=900 put_mean=7.81ms put_p50/p95(last50)=11.72/21.72ms get_p50/p95=8.37/9.65ms state_p50/p95=9.15/11.96ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=1 upstream pipeline+root_idx total=   66,093,056 blobs=   63,692,800 writes=    925,696 ckpts= 1,417,216 payload=   61,975,662 toast='pglz' seed=   11.4s puts=900 put_mean=8.19ms put_p50/p95(last50)=11.82/22.57ms get_p50/p95=9.27/14.45ms state_p50/p95=8.36/10.54ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=1 ours      total=    9,756,672 blobs=    7,061,504 writes=    827,392 ckpts= 1,310,720 payload=    7,186,895 toast='(none: stored inline, uncompressed)' seed=    8.4s puts=900 put_mean=4.61ms put_p50/p95(last50)=4.70/9.09ms get_p50/p95=7.06/17.17ms state_p50/p95=7.72/10.59ms blob_types={'opc:zstd:msgpack': 425, 'opc:zstd-patch:msgpack': 775}
+W-graph  N=400   rep=1 ours+root_idx total=    9,912,320 blobs=    7,061,504 writes=    843,776 ckpts= 1,458,176 payload=    7,187,179 toast='(none: stored inline, uncompressed)' seed=    7.8s puts=900 put_mean=3.92ms put_p50/p95(last50)=4.45/6.17ms get_p50/p95=6.83/7.84ms state_p50/p95=7.47/10.11ms blob_types={'opc:zstd:msgpack': 425, 'opc:zstd-patch:msgpack': 775}
+W-graph  N=400   rep=1 upstream  total=   66,256,896 blobs=   63,873,024 writes=  1,007,616 ckpts= 1,318,912 payload=   61,976,014 toast='pglz' seed=   14.4s puts=900 put_mean=9.95ms put_p50/p95(last50)=12.45/19.05ms get_p50/p95=11.38/22.68ms state_p50/p95=10.51/14.79ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=2 upstream pipeline total=   65,929,216 blobs=   63,692,800 writes=    925,696 ckpts= 1,253,376 payload=   61,975,374 toast='pglz' seed=   12.4s puts=900 put_mean=8.94ms put_p50/p95(last50)=12.12/19.05ms get_p50/p95=11.43/20.20ms state_p50/p95=9.55/12.64ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=2 upstream pipeline+root_idx total=   66,084,864 blobs=   63,692,800 writes=    917,504 ckpts= 1,417,216 payload=   61,975,586 toast='pglz' seed=   11.1s puts=900 put_mean=7.53ms put_p50/p95(last50)=11.95/18.36ms get_p50/p95=8.64/12.58ms state_p50/p95=8.97/11.59ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=2 ours      total=    9,723,904 blobs=    7,045,120 writes=    827,392 ckpts= 1,302,528 payload=    7,187,255 toast='(none: stored inline, uncompressed)' seed=    7.2s puts=900 put_mean=4.05ms put_p50/p95(last50)=4.73/6.64ms get_p50/p95=7.50/15.08ms state_p50/p95=7.58/14.43ms blob_types={'opc:zstd:msgpack': 425, 'opc:zstd-patch:msgpack': 775}
+W-graph  N=400   rep=2 ours+root_idx total=    9,887,744 blobs=    7,036,928 writes=    843,776 ckpts= 1,458,176 payload=    7,187,259 toast='(none: stored inline, uncompressed)' seed=    7.7s puts=900 put_mean=4.05ms put_p50/p95(last50)=5.20/9.75ms get_p50/p95=8.00/11.14ms state_p50/p95=8.55/15.82ms blob_types={'opc:zstd:msgpack': 425, 'opc:zstd-patch:msgpack': 775}
+W-graph  N=400   rep=2 upstream  total=   66,240,512 blobs=   63,881,216 writes=    983,040 ckpts= 1,318,912 payload=   61,976,294 toast='pglz' seed=   12.5s puts=900 put_mean=8.64ms put_p50/p95(last50)=12.01/34.01ms get_p50/p95=10.68/17.64ms state_p50/p95=9.52/11.78ms blob_types={'msgpack': 1200}
+W-graph  N=400   rep=2 upstream+root_idx total=   66,396,160 blobs=   63,881,216 writes=    983,040 ckpts= 1,474,560 payload=   61,975,502 toast='pglz' seed=   11.7s puts=900 put_mean=8.19ms put_p50/p95(last50)=12.84/51.78ms get_p50/p95=10.90/18.39ms state_p50/p95=9.83/12.61ms blob_types={'msgpack': 1200}
+SUMMARY seq   W-graph              upstream           aput p50/p95 without=12.63/23.65ms with=12.80/44.40ms with/without p50=1.013 meets the 1.05x bar vs-without=~ bytes with/without=1.0024 index bytes +163,840 with: get p50/p95=10.76/18.79ms client cpu/turn p50=15.56ms rss growth=9.7MB
+SUMMARY seq   W-graph              upstream pipeline  aput p50/p95 without=11.94/21.72ms with=11.68/18.96ms with/without p50=0.979 meets the 1.05x bar vs-without=~ bytes with/without=1.0025 index bytes +163,840 with: get p50/p95=8.56/13.47ms client cpu/turn p50=13.19ms rss growth=4.3MB
+SUMMARY seq   W-graph              ours               aput p50/p95 without=4.71/6.66ms with=4.90/10.63ms with/without p50=1.039 meets the 1.05x bar vs-without=1.04x slower bytes with/without=1.0211 index bytes +163,840 with: get p50/p95=7.48/11.14ms client cpu/turn p50=14.85ms rss growth=2.5MB
+W-delta  N=400   rep=0 upstream  total=    3,588,096 blobs=    1,171,456 writes=    950,272 ckpts= 1,409,024 payload=    2,371,540 toast='pglz' seed=    8.8s puts=900 put_mean=2.22ms put_p50/p95(last50)=1.45/6.58ms get_p50/p95=10.68/14.85ms state_p50/p95=10.10/13.13ms blob_types={'msgpack': 408}
+W-delta  N=400   rep=0 upstream+root_idx total=    3,751,936 blobs=    1,171,456 writes=    942,080 ckpts= 1,581,056 payload=    2,371,784 toast='pglz' seed=    9.1s puts=900 put_mean=2.19ms put_p50/p95(last50)=1.44/3.82ms get_p50/p95=11.24/14.68ms state_p50/p95=12.56/17.51ms blob_types={'msgpack': 408}
+W-delta  N=400   rep=0 ours      total=    3,432,448 blobs=      860,160 writes=    843,776 ckpts= 1,458,176 payload=    1,879,467 toast='(none: stored inline, uncompressed)' seed=    9.1s puts=900 put_mean=2.35ms put_p50/p95(last50)=1.31/4.67ms get_p50/p95=8.98/13.95ms state_p50/p95=9.38/17.61ms blob_types={'opc:zstd:msgpack': 406, 'opc:zstd-patch:msgpack': 2}
+W-delta  N=400   rep=0 ours+root_idx total=    3,530,752 blobs=      851,968 writes=    819,200 ckpts= 1,589,248 payload=    1,879,267 toast='(none: stored inline, uncompressed)' seed=    9.5s puts=900 put_mean=2.52ms put_p50/p95(last50)=1.44/6.63ms get_p50/p95=8.01/8.72ms state_p50/p95=9.18/18.73ms blob_types={'opc:zstd:msgpack': 406, 'opc:zstd-patch:msgpack': 2}
+W-delta  N=400   rep=1 upstream+root_idx total=    3,743,744 blobs=    1,171,456 writes=    933,888 ckpts= 1,581,056 payload=    2,371,720 toast='pglz' seed=    7.4s puts=900 put_mean=1.61ms put_p50/p95(last50)=1.27/2.86ms get_p50/p95=10.25/16.23ms state_p50/p95=10.31/15.14ms blob_types={'msgpack': 408}
+W-delta  N=400   rep=1 ours      total=    3,334,144 blobs=      827,392 writes=    811,008 ckpts= 1,425,408 payload=    1,878,891 toast='(none: stored inline, uncompressed)' seed=    8.0s puts=900 put_mean=1.78ms put_p50/p95(last50)=1.20/5.48ms get_p50/p95=7.17/8.65ms state_p50/p95=8.63/13.36ms blob_types={'opc:zstd:msgpack': 406, 'opc:zstd-patch:msgpack': 2}
+W-delta  N=400   rep=1 ours+root_idx total=    3,530,752 blobs=      835,584 writes=    827,392 ckpts= 1,597,440 payload=    1,879,399 toast='(none: stored inline, uncompressed)' seed=    9.0s puts=900 put_mean=2.12ms put_p50/p95(last50)=1.23/4.86ms get_p50/p95=7.24/8.99ms state_p50/p95=7.75/15.41ms blob_types={'opc:zstd:msgpack': 406, 'opc:zstd-patch:msgpack': 2}
+W-delta  N=400   rep=1 upstream  total=    3,588,096 blobs=    1,163,264 writes=    950,272 ckpts= 1,417,216 payload=    2,371,824 toast='pglz' seed=    6.9s puts=900 put_mean=1.51ms put_p50/p95(last50)=1.24/2.65ms get_p50/p95=9.00/10.99ms state_p50/p95=9.27/13.41ms blob_types={'msgpack': 408}
+W-delta  N=400   rep=2 ours      total=    3,358,720 blobs=      851,968 writes=    811,008 ckpts= 1,425,408 payload=    1,879,459 toast='(none: stored inline, uncompressed)' seed=    9.8s puts=900 put_mean=2.21ms put_p50/p95(last50)=1.23/4.08ms get_p50/p95=7.26/12.23ms state_p50/p95=7.82/13.91ms blob_types={'opc:zstd:msgpack': 406, 'opc:zstd-patch:msgpack': 2}
+W-delta  N=400   rep=2 ours+root_idx total=    3,538,944 blobs=      851,968 writes=    827,392 ckpts= 1,589,248 payload=    1,878,927 toast='(none: stored inline, uncompressed)' seed=    9.9s puts=900 put_mean=2.22ms put_p50/p95(last50)=1.34/4.16ms get_p50/p95=7.85/10.38ms state_p50/p95=7.20/9.73ms blob_types={'opc:zstd:msgpack': 406, 'opc:zstd-patch:msgpack': 2}
+W-delta  N=400   rep=2 upstream  total=    3,579,904 blobs=    1,171,456 writes=    933,888 ckpts= 1,417,216 payload=    2,371,792 toast='pglz' seed=    7.4s puts=900 put_mean=1.57ms put_p50/p95(last50)=1.42/2.33ms get_p50/p95=11.91/23.63ms state_p50/p95=11.08/18.96ms blob_types={'msgpack': 408}
+W-delta  N=400   rep=2 upstream+root_idx total=    3,768,320 blobs=    1,171,456 writes=    958,464 ckpts= 1,581,056 payload=    2,371,576 toast='pglz' seed=    7.1s puts=900 put_mean=1.52ms put_p50/p95(last50)=1.50/3.39ms get_p50/p95=9.78/15.90ms state_p50/p95=9.51/20.06ms blob_types={'msgpack': 408}
+SUMMARY seq   W-delta              upstream           aput p50/p95 without=1.40/5.06ms with=1.40/3.42ms with/without p50=1.001 meets the 1.05x bar vs-without=~ bytes with/without=1.0457 index bytes +163,840 with: get p50/p95=10.65/15.84ms client cpu/turn p50=13.70ms rss growth=7.0MB
+SUMMARY seq   W-delta              ours               aput p50/p95 without=1.28/4.83ms with=1.33/5.68ms with/without p50=1.040 meets the 1.05x bar vs-without=~ bytes with/without=1.0286 index bytes +163,840 with: get p50/p95=7.70/9.89ms client cpu/turn p50=16.02ms rss growth=3.1MB
+
+## Concurrent — K threads on one saver, 50 turns each
+CONC W-graph  K=8   rep=0 upstream                 turns/s=    89.3 aput p50/p95=16.99/47.48ms
+CONC W-graph  K=8   rep=0 upstream+root_idx        turns/s=    85.5 aput p50/p95=18.85/44.21ms
+CONC W-graph  K=8   rep=0 upstream pipeline        turns/s=   112.0 aput p50/p95=15.64/27.79ms
+CONC W-graph  K=8   rep=0 upstream pipeline+root_idx turns/s=   112.7 aput p50/p95=16.56/26.67ms
+CONC W-graph  K=8   rep=0 ours                     turns/s=   173.7 aput p50/p95=9.07/15.98ms
+CONC W-graph  K=8   rep=0 ours+root_idx            turns/s=   188.7 aput p50/p95=8.37/14.35ms
+CONC W-delta  K=8   rep=0 upstream                 turns/s=   104.5 aput p50/p95=12.52/26.86ms
+CONC W-delta  K=8   rep=0 upstream+root_idx        turns/s=   104.1 aput p50/p95=13.40/27.44ms
+CONC W-delta  K=8   rep=0 ours                     turns/s=   154.3 aput p50/p95=4.18/20.44ms
+CONC W-delta  K=8   rep=0 ours+root_idx            turns/s=   152.9 aput p50/p95=4.17/22.49ms
+CONC W-graph  K=8   rep=1 upstream+root_idx        turns/s=   103.2 aput p50/p95=18.53/28.05ms
+CONC W-graph  K=8   rep=1 upstream pipeline        turns/s=   130.1 aput p50/p95=14.71/20.54ms
+CONC W-graph  K=8   rep=1 upstream pipeline+root_idx turns/s=   131.6 aput p50/p95=14.82/20.58ms
+CONC W-graph  K=8   rep=1 ours                     turns/s=   199.5 aput p50/p95=7.89/13.45ms
+CONC W-graph  K=8   rep=1 ours+root_idx            turns/s=   175.9 aput p50/p95=8.97/16.07ms
+CONC W-graph  K=8   rep=1 upstream                 turns/s=   109.3 aput p50/p95=17.85/24.97ms
+CONC W-delta  K=8   rep=1 upstream+root_idx        turns/s=   116.7 aput p50/p95=12.06/25.34ms
+CONC W-delta  K=8   rep=1 ours                     turns/s=   162.7 aput p50/p95=4.28/19.14ms
+CONC W-delta  K=8   rep=1 ours+root_idx            turns/s=   168.6 aput p50/p95=4.08/20.54ms
+CONC W-delta  K=8   rep=1 upstream                 turns/s=   128.7 aput p50/p95=11.59/22.90ms
+CONC W-graph  K=8   rep=2 upstream pipeline        turns/s=   132.8 aput p50/p95=14.97/19.21ms
+CONC W-graph  K=8   rep=2 upstream pipeline+root_idx turns/s=   135.2 aput p50/p95=14.44/19.72ms
+CONC W-graph  K=8   rep=2 ours                     turns/s=   206.0 aput p50/p95=7.94/13.79ms
+CONC W-graph  K=8   rep=2 ours+root_idx            turns/s=   196.1 aput p50/p95=7.86/13.60ms
+CONC W-graph  K=8   rep=2 upstream                 turns/s=   115.1 aput p50/p95=17.08/22.36ms
+CONC W-graph  K=8   rep=2 upstream+root_idx        turns/s=   117.7 aput p50/p95=16.68/22.93ms
+CONC W-delta  K=8   rep=2 ours                     turns/s=   162.0 aput p50/p95=4.08/20.88ms
+CONC W-delta  K=8   rep=2 ours+root_idx            turns/s=   166.3 aput p50/p95=4.19/19.00ms
+CONC W-delta  K=8   rep=2 upstream                 turns/s=   129.4 aput p50/p95=11.67/22.69ms
+CONC W-delta  K=8   rep=2 upstream+root_idx        turns/s=   126.8 aput p50/p95=11.65/23.68ms
+SUMMARY conc  W-graph-K8           upstream           aput p50 median of reps without=17.08ms with=18.53ms with/without p50=1.085 FAILS the 1.05x bar
+SUMMARY conc  W-graph-K8           upstream pipeline  aput p50 median of reps without=14.97ms with=14.82ms with/without p50=0.990 meets the 1.05x bar
+SUMMARY conc  W-graph-K8           ours               aput p50 median of reps without=7.94ms with=8.37ms with/without p50=1.053 FAILS the 1.05x bar
+SUMMARY conc  W-delta-K8           upstream           aput p50 median of reps without=11.67ms with=12.06ms with/without p50=1.033 meets the 1.05x bar
+SUMMARY conc  W-delta-K8           ours               aput p50 median of reps without=4.18ms with=4.17ms with/without p50=0.997 meets the 1.05x bar
+CONC W-graph  K=32  rep=0 upstream                 turns/s=   118.2 aput p50/p95=67.16/91.92ms
+CONC W-graph  K=32  rep=0 upstream+root_idx        turns/s=   116.6 aput p50/p95=67.38/91.79ms
+CONC W-graph  K=32  rep=0 upstream pipeline        turns/s=   132.4 aput p50/p95=58.32/81.71ms
+CONC W-graph  K=32  rep=0 upstream pipeline+root_idx turns/s=   111.6 aput p50/p95=69.70/103.02ms
+CONC W-graph  K=32  rep=0 ours                     turns/s=   157.4 aput p50/p95=43.60/75.60ms
+CONC W-graph  K=32  rep=0 ours+root_idx            turns/s=   137.4 aput p50/p95=52.49/81.19ms
+CONC W-delta  K=32  rep=0 upstream                 turns/s=   108.6 aput p50/p95=53.41/112.86ms
+CONC W-delta  K=32  rep=0 upstream+root_idx        turns/s=   109.8 aput p50/p95=58.93/111.82ms
+CONC W-delta  K=32  rep=0 ours                     turns/s=   126.9 aput p50/p95=36.94/85.37ms
+CONC W-delta  K=32  rep=0 ours+root_idx            turns/s=   133.6 aput p50/p95=35.43/78.98ms
+CONC W-graph  K=32  rep=1 upstream+root_idx        turns/s=    90.5 aput p50/p95=84.59/123.98ms
+CONC W-graph  K=32  rep=1 upstream pipeline        turns/s=   107.6 aput p50/p95=70.43/102.76ms
+CONC W-graph  K=32  rep=1 upstream pipeline+root_idx turns/s=   111.4 aput p50/p95=68.96/98.02ms
+CONC W-graph  K=32  rep=1 ours                     turns/s=   155.1 aput p50/p95=45.02/73.93ms
+CONC W-graph  K=32  rep=1 ours+root_idx            turns/s=   134.6 aput p50/p95=51.95/89.37ms
+CONC W-graph  K=32  rep=1 upstream                 turns/s=    97.0 aput p50/p95=78.40/116.95ms
+CONC W-delta  K=32  rep=1 upstream+root_idx        turns/s=   115.3 aput p50/p95=52.29/109.41ms
+CONC W-delta  K=32  rep=1 ours                     turns/s=   148.1 aput p50/p95=31.61/71.55ms
+CONC W-delta  K=32  rep=1 ours+root_idx            turns/s=   138.4 aput p50/p95=33.05/85.45ms
+CONC W-delta  K=32  rep=1 upstream                 turns/s=   105.7 aput p50/p95=55.78/138.89ms
+CONC W-graph  K=32  rep=2 upstream pipeline        turns/s=    99.8 aput p50/p95=66.70/145.80ms
+CONC W-graph  K=32  rep=2 upstream pipeline+root_idx turns/s=    99.8 aput p50/p95=67.74/154.28ms
+CONC W-graph  K=32  rep=2 ours                     turns/s=   176.5 aput p50/p95=37.34/78.14ms
+CONC W-graph  K=32  rep=2 ours+root_idx            turns/s=   170.4 aput p50/p95=37.78/85.43ms
+CONC W-graph  K=32  rep=2 upstream                 turns/s=    79.1 aput p50/p95=78.08/216.67ms
+CONC W-graph  K=32  rep=2 upstream+root_idx        turns/s=    77.4 aput p50/p95=80.51/222.96ms
+CONC W-delta  K=32  rep=2 ours                     turns/s=   150.5 aput p50/p95=33.49/62.65ms
+CONC W-delta  K=32  rep=2 ours+root_idx            turns/s=   144.6 aput p50/p95=32.43/79.86ms
+CONC W-delta  K=32  rep=2 upstream                 turns/s=   105.7 aput p50/p95=54.94/143.75ms
+CONC W-delta  K=32  rep=2 upstream+root_idx        turns/s=   105.0 aput p50/p95=58.20/137.84ms
+SUMMARY conc  W-graph-K32          upstream           aput p50 median of reps without=78.08ms with=80.51ms with/without p50=1.031 meets the 1.05x bar
+SUMMARY conc  W-graph-K32          upstream pipeline  aput p50 median of reps without=66.70ms with=68.96ms with/without p50=1.034 meets the 1.05x bar
+SUMMARY conc  W-graph-K32          ours               aput p50 median of reps without=43.60ms with=51.95ms with/without p50=1.191 FAILS the 1.05x bar
+SUMMARY conc  W-delta-K32          upstream           aput p50 median of reps without=54.94ms with=58.20ms with/without p50=1.059 FAILS the 1.05x bar
+SUMMARY conc  W-delta-K32          ours               aput p50 median of reps without=33.49ms with=33.05ms with/without p50=0.987 meets the 1.05x bar
+
+## Fan-out — 20 turns of 50 subgraph tasks
+FANOUT rep=0 upstream                 aput p50/p95=73.96/156.48ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=0 upstream+root_idx        aput p50/p95=76.08/216.26ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+FANOUT rep=0 upstream pipeline        aput p50/p95=67.10/125.11ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=0 upstream pipeline+root_idx aput p50/p95=70.38/184.22ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+FANOUT rep=0 ours                     aput p50/p95=32.24/75.28ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=0 ours+root_idx            aput p50/p95=32.53/66.89ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+FANOUT rep=1 upstream+root_idx        aput p50/p95=79.71/176.43ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+FANOUT rep=1 upstream pipeline        aput p50/p95=69.04/156.63ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=1 upstream pipeline+root_idx aput p50/p95=67.40/154.83ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+FANOUT rep=1 ours                     aput p50/p95=37.45/77.79ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=1 ours+root_idx            aput p50/p95=38.31/79.26ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+FANOUT rep=1 upstream                 aput p50/p95=75.05/152.67ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=2 upstream pipeline        aput p50/p95=66.03/128.95ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=2 upstream pipeline+root_idx aput p50/p95=63.01/109.05ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+FANOUT rep=2 ours                     aput p50/p95=34.73/69.64ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=2 ours+root_idx            aput p50/p95=34.58/68.73ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+FANOUT rep=2 upstream                 aput p50/p95=67.80/109.20ms root checkpoints=60 subgraph checkpoints=3000 index entries=None
+FANOUT rep=2 upstream+root_idx        aput p50/p95=67.21/109.75ms root checkpoints=60 subgraph checkpoints=3000 index entries=60
+SUMMARY fan   fanout-subgraph      upstream           aput p50/p95 without=72.44/141.68ms with=74.81/167.75ms with/without p50=1.033 meets the 1.05x bar vs-without=1.03x slower
+SUMMARY fan   fanout-subgraph      upstream pipeline  aput p50/p95 without=67.54/136.44ms with=67.68/152.93ms with/without p50=1.002 meets the 1.05x bar vs-without=1.00x slower
+SUMMARY fan   fanout-subgraph      ours               aput p50/p95 without=34.61/75.24ms with=34.99/73.26ms with/without p50=1.011 meets the 1.05x bar vs-without=1.01x slower
+
+## Listing — page of 20, 20 calls per cell
+LIST threads=1000    hot=0     Q3           no-filter rows=20  buffers=53       p50/p95=0.40/0.48ms
+LIST threads=1000    hot=0     Q3           1pct      rows=10  buffers=14009    p50/p95=8.48/9.25ms
+LIST threads=1000    hot=0     Q3           hot-only  rows=0   buffers=13507    p50/p95=6.91/7.58ms
+LIST threads=1000    hot=0     Q1           no-filter rows=20  buffers=3012     p50/p95=4.11/4.44ms
+LIST threads=1000    hot=0     Q1           1pct      rows=10  buffers=3012     p50/p95=3.47/3.68ms
+LIST threads=1000    hot=0     Q1           hot-only  rows=0   buffers=3012     p50/p95=3.34/3.56ms
+LIST threads=1000    hot=5000  Q3           no-filter rows=20  buffers=10246    p50/p95=69.86/76.82ms
+LIST threads=1000    hot=5000  Q3           1pct      rows=10  buffers=14162    p50/p95=10.13/12.91ms
+LIST threads=1000    hot=5000  Q3           hot-only  rows=1   buffers=23704    p50/p95=77.92/81.36ms
+LIST threads=1000    hot=5000  Q1           no-filter rows=20  buffers=3015     p50/p95=3.99/4.59ms
+LIST threads=1000    hot=5000  Q1           1pct      rows=10  buffers=3015     p50/p95=3.57/4.28ms
+LIST threads=1000    hot=5000  Q1           hot-only  rows=1   buffers=3015     p50/p95=3.61/3.84ms
+LIST threads=20000   hot=0     Q3           no-filter rows=20  buffers=220      p50/p95=6.06/7.18ms
+LIST threads=20000   hot=0     Q3           1pct      rows=20  buffers=1140     p50/p95=1.00/1.76ms
+LIST threads=20000   hot=0     Q3           hot-only  rows=0   buffers=270374   p50/p95=217.11/232.83ms
+LIST threads=20000   hot=0     Q1           no-filter rows=20  buffers=80241    p50/p95=98.38/103.25ms
+LIST threads=20000   hot=0     Q1           1pct      rows=20  buffers=80241    p50/p95=91.63/100.00ms
+LIST threads=20000   hot=0     Q1           hot-only  rows=0   buffers=80241    p50/p95=90.20/94.56ms
+LIST threads=20000   hot=5000  Q3           no-filter rows=20  buffers=15393    p50/p95=41.63/43.32ms
+LIST threads=20000   hot=5000  Q3           1pct      rows=20  buffers=1293     p50/p95=2.15/3.42ms
+LIST threads=20000   hot=5000  Q3           hot-only  rows=1   buffers=285571   p50/p95=288.88/301.39ms
+LIST threads=20000   hot=5000  Q1           no-filter rows=20  buffers=80245    p50/p95=97.23/103.84ms
+LIST threads=20000   hot=5000  Q1           1pct      rows=20  buffers=80245    p50/p95=89.24/96.95ms
+LIST threads=20000   hot=5000  Q1           hot-only  rows=1   buffers=80245    p50/p95=89.53/99.41ms
+LIST threads=100000  hot=0     Q3           no-filter rows=20  buffers=220      p50/p95=25.58/32.46ms
+LIST threads=100000  hot=0     Q3           1pct      rows=20  buffers=12904    p50/p95=33.62/46.36ms
+LIST threads=100000  hot=0     Q3           hot-only  rows=0   buffers=1362115  p50/p95=1774.47/1907.99ms
+LIST threads=100000  hot=0     Q1           no-filter rows=20  buffers=401205   p50/p95=1030.66/1064.69ms
+LIST threads=100000  hot=0     Q1           1pct      rows=20  buffers=401205   p50/p95=989.65/1043.06ms
+LIST threads=100000  hot=0     Q1           hot-only  rows=0   buffers=401205   p50/p95=1015.93/1322.89ms
+LIST threads=100000  hot=5000  Q3           no-filter rows=20  buffers=15390    p50/p95=70.78/93.84ms
+LIST threads=100000  hot=5000  Q3           1pct      rows=20  buffers=13629    p50/p95=44.49/73.02ms
+LIST threads=100000  hot=5000  Q3           hot-only  rows=1   buffers=1377222  p50/p95=2292.26/2662.15ms
+LIST threads=100000  hot=5000  Q1           no-filter rows=20  buffers=401209   p50/p95=1044.86/1083.15ms
+LIST threads=100000  hot=5000  Q1           1pct      rows=20  buffers=401209   p50/p95=967.31/1009.66ms
+LIST threads=100000  hot=5000  Q1           hot-only  rows=1   buffers=401209   p50/p95=958.89/990.10ms
+
+wall: 1232s
