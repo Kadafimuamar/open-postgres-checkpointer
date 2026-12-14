@@ -68,7 +68,7 @@ def test_table_pools_every_repetition_of_both_runs_per_commit(tmp_path: Path) ->
 
     assert (
         "| CONC W-delta K=1 | ours | turns/s | 6 | 40.35 | 38.2..45.1 | 6.9 "
-        "| 6 | 41.95 | 36.6..52.8 | 16.2 | +1.6 (+4.0%) |"
+        "| 6 | 41.95 | 36.6..52.8 | 16.2 | +1.6 (+4.0%) | noise |"
     ) in table.splitlines()
     assert "| CONC W-delta K=1 | ours | aput p95 (ms) | 6 | 7.5 |" in table
     assert "CONC-MEDIAN" not in table
@@ -92,7 +92,7 @@ def test_a_side_without_the_row_shows_no_change(tmp_path: Path) -> None:
         _run_dir(tmp_path, "b", "a" * 40, [10.0]),
         _run_dir(tmp_path, "f", "b" * 40, []),
     ]
-    row = "| CONC W-delta K=1 | ours | turns/s | 1 | 10 | 10..10 | 0 | 0 | - | - | - | - |"
+    row = "| CONC W-delta K=1 | ours | turns/s | 1 | 10 | 10..10 | 0 | 0 | - | - | - | - | - |"
     assert row in _ab.summarize(dirs).splitlines()
 
 
@@ -269,7 +269,7 @@ def test_table_reads_a_core_set_run(tmp_path: Path) -> None:
     table = _ab.summarize(dirs).splitlines()
     assert (
         "| b9-plain-edge steps=400 | upstream | get p50 (ms) | 1 | 1.28 | 1.28..1.28 | 0 "
-        "| 1 | 3.98 | 3.98..3.98 | 0 | +2.7 (+210.9%) |"
+        "| 1 | 3.98 | 3.98..3.98 | 0 | +2.7 (+210.9%) | - |"
     ) in table
     assert (
         "| b9-plain-edge steps=400 | upstream | above-empty | 1 | 2,482,176 |"
@@ -311,3 +311,126 @@ def test_a_failed_run_is_kept_outside_the_ledger(
     kept = scratch / "opc-ab-failed-2026-01-01-abc1234-ab1" / "four_arm.py.out"
     assert kept.read_text(encoding="utf-8") == "Traceback ..."
     assert not results.exists()
+
+
+def _arm_run_dir(
+    root: Path, name: str, sha: str, arm_turns: dict[str, list[float]]
+) -> Path:
+    """A ledger directory with multiple arms' K=1 turns/s repetitions."""
+    d = root / name
+    d.mkdir()
+    lines = [
+        _conc(rep, arm, t)
+        for arm, turns in arm_turns.items()
+        for rep, t in enumerate(turns)
+    ]
+    (d / "four_arm.py.out").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    record = {
+        "commit": {"sha": sha, "short_sha": sha[:7], "dirty": False},
+        "verdict": "PASS",
+        "host": {"contended": False, "io_full_peak": 0.0},
+        "cmd": "uv run python benchmarks/four_arm.py --ks 1",
+        "stdout_path": "four_arm.py.out",
+        "ts": "2026-01-01T00:00:00+00:00",
+    }
+    (d / "four_arm.py.json").write_text(json.dumps(record), encoding="utf-8")
+    return d
+
+
+def test_summarize_flags_noise_dominated_and_passes_clear_signal(
+    tmp_path: Path,
+) -> None:
+    """Cells where max repetition spread >= |median delta| are flagged ``noise``;
+    cells where |median delta| > spread (or zero-spread exact counts) are not."""
+    base, fix = "a" * 40, "b" * 40
+    dirs = [
+        _arm_run_dir(
+            tmp_path,
+            "b",
+            base,
+            {"ours": [40.0, 45.0, 42.0], "upstream": [40.0, 41.0, 40.5]},
+        ),
+        _arm_run_dir(
+            tmp_path,
+            "f",
+            fix,
+            {"ours": [41.0, 46.0, 43.0], "upstream": [55.0, 56.0, 55.5]},
+        ),
+    ]
+
+    table = _ab.summarize(dirs)
+    rows = table.splitlines()
+
+    # Noise-dominated: |43 - 42| = 1 <= max(5, 5)
+    assert (
+        "| CONC W-delta K=1 | ours | turns/s | 3 | 42 | 40..45 | 5 "
+        "| 3 | 43 | 41..46 | 5 | +1 (+2.4%) | noise |"
+    ) in rows
+    # Clear signal: |55.5 - 40.5| = 15 > max(1, 1)
+    assert (
+        "| CONC W-delta K=1 | upstream | turns/s | 3 | 40.5 | 40..41 | 1 "
+        "| 3 | 55.5 | 55..56 | 1 | +15 (+37.0%) | - |"
+    ) in rows
+    # Exact count with zero spread is not flagged as noise.
+    assert (
+        "| CONC W-delta K=1 | ours | puts | 3 | 300 | 300..300 | 0 "
+        "| 3 | 300 | 300..300 | 0 | +0 (+0.0%) | - |"
+    ) in rows
+    assert "Summary: " in table
+    assert "1 noise-dominated" in table
+
+
+def test_summarize_flags_per_side_outlier_repetitions(tmp_path: Path) -> None:
+    """An injected outlier repetition on base or fix is flagged in the note column."""
+    base, fix = "a" * 40, "b" * 40
+    dirs = [
+        _arm_run_dir(
+            tmp_path,
+            "b",
+            base,
+            {"ours": [40.0, 41.0, 40.5], "upstream": [40.0, 41.0, 15.0]},
+        ),
+        _arm_run_dir(
+            tmp_path,
+            "f",
+            fix,
+            {"ours": [40.0, 41.0, 15.0], "upstream": [40.5, 41.0, 40.0]},
+        ),
+    ]
+
+    table = _ab.summarize(dirs)
+    rows = table.splitlines()
+
+    assert (
+        "| CONC W-delta K=1 | ours | turns/s | 3 | 40.5 | 40..41 | 1 "
+        "| 3 | 40 | 15..41 | 26 | -0.5 (-1.2%) | noise, fix outlier |"
+    ) in rows
+    assert (
+        "| CONC W-delta K=1 | upstream | turns/s | 3 | 40 | 15..41 | 26 "
+        "| 3 | 40.5 | 40..41 | 1 | +0.5 (+1.2%) | noise, base outlier |"
+    ) in rows
+    assert "2 with outlier repetition(s)" in table
+
+
+def test_stats_outlier_and_noise_helpers() -> None:
+    _stats = importlib.import_module("_stats")
+
+    assert _stats.repetition_outliers([10.0, 10.2, 10.5]) == []
+    assert _stats.repetition_outliers([10.0, 50.0]) == []  # n < 3
+    assert _stats.repetition_outliers([0.01, 0.01, 0.05]) == []  # median < 0.5
+    assert _stats.repetition_outliers([10.0, 10.0, 20.0]) == [(2, 20.0, 2.0)]
+    assert _stats.repetition_outliers([10.0, 10.0, 5.0]) == [(2, 5.0, 2.0)]
+    assert _stats.repetition_outliers([1.0, 1.0, 0.0])[0][:2] == (2, 0.0)
+
+    assert not _stats.is_noise_dominated([], [1.0, 2.0])
+    assert not _stats.is_noise_dominated([5.0, 5.0], [5.0, 5.0])
+    assert _stats.is_noise_dominated([10.0, 12.0], [11.0, 13.0])
+    assert _stats.is_noise_dominated([10.0, 12.0], [12.0, 14.0])  # delta == spread
+    assert not _stats.is_noise_dominated([10.0, 11.0], [15.0, 16.0])
+
+    assert _stats.is_outlier_metric("aput p50 (ms)")
+    assert _stats.is_outlier_metric("seed (s)")
+    assert _stats.is_outlier_metric("turns/s")
+    assert not _stats.is_outlier_metric("aput p95 (ms)")
+    assert not _stats.is_outlier_metric("puts")
+    assert not _stats.is_outlier_metric("rss growth (MB)")
