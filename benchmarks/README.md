@@ -251,8 +251,8 @@ the cells files are not committed: the `rep=<n>` lines of `four_arm.py.out` and 
 refused, and so is a repetition line it cannot read or one that names a metric twice (the
 `core_set.py` benchmark 6 lines committed before its elephant metrics got their own names).
 
-`get` latencies of a commit from before the untimed warm-up above are not comparable with
-later ones: that commit's timed reads include each pool connection's first plans after the
+`get` latencies, and `core_set.py`'s `state` latencies, of a commit from before the untimed
+warm-up above are not comparable with later ones: that commit's timed reads include each pool connection's first plans after the
 `ANALYZE`. An A/B across that change measures the warm-up, not the fix.
 
 ### Detached runs on Coder
