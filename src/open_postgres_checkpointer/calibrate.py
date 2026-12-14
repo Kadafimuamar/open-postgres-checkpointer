@@ -1381,8 +1381,11 @@ async def calibrate(
             checkpoint_rows = await _fetch_rows(
                 conn, _sql.CALIBRATE_THREAD_CHECKPOINTS_SQL, params
             )
-            left = max_bytes - pass1_bytes
-            thread_budget = max(1, left // (len(sampled_ids) - idx))
+            # Budget against finalized uncut bytes divided by every unresolved thread
+            # (deferred + remaining) so later large threads never take budget reserved for
+            # earlier deferred threads; pass1_bytes only guards the tiny-cap early break.
+            unresolved = len(deferred) + len(sampled_ids) - idx
+            thread_budget = max(1, (max_bytes - sampled_raw_bytes) // unresolved)
             (
                 aligned_blobs,
                 aligned_writes,
@@ -1424,14 +1427,21 @@ async def calibrate(
                 threads_skipped = len(sampled_ids) - idx - 1
                 break
 
-        # Pass 2: re-allocate unused budget left by smaller threads across any threads cut
-        # in pass 1, re-fetching only when a thread's share actually grew.
-        while deferred:
-            remaining_cut = len(deferred)
-            item = deferred.popleft()
-            new_budget = (max_bytes - sampled_raw_bytes) // remaining_cut
-            if threads_skipped == 0 and new_budget > item.budget:
-                # Release pass-1 rows before re-fetching with the larger share.
+        # Pass 2: water-fill unused budget left by smaller threads across deferred cut
+        # threads in rounds until every thread that can fit finishes uncut or no share
+        # grows further (0 extra DB queries when all threads are large).
+        while deferred and threads_skipped == 0:
+            round_budget = (max_bytes - sampled_raw_bytes) // len(deferred)
+            if not any(round_budget > item.budget for item in deferred):
+                break
+            next_deferred: deque[_DeferredThread] = deque()
+            progressed = False
+            while deferred:
+                item = deferred.popleft()
+                if round_budget <= item.budget:
+                    next_deferred.append(item)
+                    continue
+                # Release previous round's rows before re-fetching with the larger share.
                 tid, checkpoint_rows = item.thread_id, item.checkpoints
                 del item
                 (
@@ -1444,22 +1454,44 @@ async def calibrate(
                     blobs_sql,
                     {"thread_id": tid},
                     checkpoint_rows,
-                    new_budget,
+                    round_budget,
                 )
-            else:
-                tid, checkpoint_rows = item.thread_id, item.checkpoints
-                aligned_blobs, aligned_writes = item.blobs, item.writes
-                blobs_cut, writes_cut = item.blobs_cut, item.writes_cut
-                del item
-            blobs_truncated |= blobs_cut
-            writes_truncated |= writes_cut
-            truncated_by_bytes |= blobs_cut or writes_cut
+                if not blobs_cut and not writes_cut:
+                    sampled_raw_bytes += await asyncio.to_thread(
+                        calibrator.process_thread,
+                        tid,
+                        checkpoint_rows,
+                        aligned_blobs,
+                        aligned_writes,
+                    )
+                    progressed = True
+                else:
+                    next_deferred.append(
+                        _DeferredThread(
+                            thread_id=tid,
+                            checkpoints=checkpoint_rows,
+                            blobs=aligned_blobs,
+                            writes=aligned_writes,
+                            blobs_cut=blobs_cut,
+                            writes_cut=writes_cut,
+                            budget=round_budget,
+                        )
+                    )
+            deferred = next_deferred
+            if not progressed:
+                break
+
+        while deferred:
+            item = deferred.popleft()
+            blobs_truncated |= item.blobs_cut
+            writes_truncated |= item.writes_cut
+            truncated_by_bytes |= item.blobs_cut or item.writes_cut
             sampled_raw_bytes += await asyncio.to_thread(
                 calibrator.process_thread,
-                tid,
-                checkpoint_rows,
-                aligned_blobs,
-                aligned_writes,
+                item.thread_id,
+                item.checkpoints,
+                item.blobs,
+                item.writes,
             )
 
         if sampled_raw_bytes >= max_bytes and has_more_threads:

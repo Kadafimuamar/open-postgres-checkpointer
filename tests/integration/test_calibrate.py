@@ -351,6 +351,73 @@ async def test_calibrate_max_bytes_reads_large_thread_first_corpus_whole(
     assert report.upstream_bytes == whole.upstream_bytes
 
 
+async def test_calibrate_max_bytes_balances_large_threads_around_small_threads(
+    db: str,
+) -> None:
+    """Pass 1 counts deferred cut threads in the denominator so a later large thread
+    cannot grab the budget reserved for earlier deferred threads and overshoot ``max_bytes``."""
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        await _chain(saver, "b0", range(25))
+        for tid in ("s1", "s2"):
+            await saver.aput(
+                config(tid, None),
+                new_checkpoint("000", {"m": [f"tiny-{tid}"]}, {"m": "0001"}),
+                META,
+                {"m": "0001"},
+            )
+        await _chain(saver, "b3", range(25))
+    tids = ["b0", "s1", "s2", "b3"]
+    big_only = await calibrate(db, thread_ids=["b0"])
+    # Cap equals one large thread (~25% each initially, ~50% each across b0 and b3 after
+    # s1 and s2 finish): without counting deferred threads, b3 takes ~75% in pass 1 and
+    # pass 2 re-fetches b0 at ~50%, overshooting max_bytes by ~25%.
+    max_bytes = big_only.upstream_bytes
+
+    report = await calibrate(db, thread_ids=tids, max_bytes=max_bytes)
+
+    assert report.corpus.threads_sampled == len(tids)
+    assert report.corpus.threads_skipped_by_bytes == 0
+    assert report.corpus.truncated_by_bytes is True
+    # At most one row of cursor overshoot per cut thread (b0 and b3).
+    assert report.upstream_bytes <= max_bytes + 2 * report.corpus.max_blob_bytes
+
+
+async def test_calibrate_max_bytes_waterfills_multiple_large_threads_fitting_under_cap(
+    db: str,
+) -> None:
+    """When multiple threads exceed ``max_bytes / N`` and the largest sorts first, pass 2
+    water-fills across rounds so every thread is read whole when the corpus fits."""
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(db) as saver:
+        await _chain(saver, "b1", range(16))
+        await _chain(saver, "b2", range(9))
+        for tid in ("s1", "s2"):
+            await saver.aput(
+                config(tid, None),
+                new_checkpoint("000", {"m": [f"tiny-{tid}"]}, {"m": "0001"}),
+                META,
+                {"m": "0001"},
+            )
+    tids = ["b1", "b2", "s1", "s2"]
+    whole = await calibrate(db, thread_ids=tids)
+    b1_only = await calibrate(db, thread_ids=["b1"])
+    b2_only = await calibrate(db, thread_ids=["b2"])
+    small_only = await calibrate(db, thread_ids=["s1", "s2"])
+    max_bytes = whole.upstream_bytes + 1024
+    # Both b1 and b2 exceed max_bytes // 4 (cut in pass 1), and b1 still exceeds
+    # (max_bytes - small) // 2 (stays cut in pass 2 round 1 until b2 frees its surplus).
+    assert b2_only.upstream_bytes > max_bytes // len(tids)
+    assert b1_only.upstream_bytes > (max_bytes - small_only.upstream_bytes) // 2
+
+    report = await calibrate(db, thread_ids=tids, max_bytes=max_bytes)
+
+    assert report.corpus.threads_sampled == len(tids)
+    assert report.corpus.truncated_by_bytes is False
+    assert report.corpus.blobs_truncated_by_bytes is False
+    assert report.corpus.writes_truncated_by_bytes is False
+    assert report.corpus.threads_skipped_by_bytes == 0
+    assert report.upstream_bytes == whole.upstream_bytes
+
+
 async def test_calibrate_cut_aligns_writes_and_blobs_to_common_checkpoint_prefix(
     db: str,
 ) -> None:
