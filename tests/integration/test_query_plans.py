@@ -13,6 +13,7 @@ from typing import Any, LiteralString
 
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
+from langgraph.checkpoint.serde.types import TASKS
 from psycopg import AsyncConnection, sql
 
 from open_postgres_checkpointer import AsyncOpenPostgresCheckpointer, _patch, _sql
@@ -431,6 +432,92 @@ def _join_filter_removed(plan: dict[str, Any]) -> int:
     """Rows the plan's join filters compared and dropped, over all their loops."""
     own = plan.get("Rows Removed by Join Filter", 0) * plan.get("Actual Loops", 1)
     return own + sum(_join_filter_removed(p) for p in plan.get("Plans", []))
+
+
+_WRITES = 3
+
+
+async def _threads_with_writes(
+    conn: AsyncConnection[Any], chain: int, small: int
+) -> None:
+    """Thread ``t``, a format-v3 root chain of ``chain`` checkpoints, and ``small`` threads
+    of two; ``_WRITES`` writes each, one of them a pending send."""
+    await conn.execute("DROP TABLE IF EXISTS rows_of")
+    await conn.execute(
+        """
+        CREATE TEMP TABLE rows_of AS
+        SELECT th.t, i
+        FROM (SELECT 't' AS t, %(chain)s AS n
+              UNION ALL SELECT 'o' || k, 2 FROM generate_series(1, %(small)s) k) th
+        CROSS JOIN LATERAL generate_series(1, th.n) i
+        """,
+        {"chain": chain, "small": small},
+    )
+    await conn.execute(
+        """
+        INSERT INTO checkpoints
+            (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint)
+        SELECT t, '', lpad(i::text, 6, '0'),
+               CASE WHEN i > 1 THEN lpad((i - 1)::text, 6, '0') END,
+               jsonb_build_object('v', 3, 'channel_values', '{}'::jsonb,
+                   'channel_versions', '{}'::jsonb)
+        FROM rows_of
+        """
+    )
+    await conn.execute(
+        """
+        INSERT INTO checkpoint_writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx,
+                                       channel, type, blob, task_path)
+        SELECT t, '', lpad(i::text, 6, '0'), 'task', j,
+               CASE WHEN j = 0 THEN %(tasks)s ELSE 'm' END, 'msgpack', '\\x00', ''
+        FROM rows_of CROSS JOIN generate_series(0, %(w)s - 1) j
+        """,
+        {"tasks": TASKS, "w": _WRITES},
+    )
+
+
+@pytest.mark.parametrize("mode", ["force_generic_plan", "force_custom_plan"])
+@pytest.mark.parametrize("limit", [1, _LIST_PAGE_SIZE])
+async def test_writes_subplans_probe_the_key_after_the_tables_grow_unanalysed(
+    db: str, mode: str, limit: int
+) -> None:
+    """A read's pending writes and sends are primary-key probes, also in a plan cached
+    while the tables held a few rows and were never analysed. Such a plan otherwise reads
+    the thread's writes by the ``thread_id`` index for each checkpoint (#94)."""
+    async with await AsyncConnection.connect(db, autocommit=True) as conn:
+        for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+            await conn.execute(
+                sql.SQL("ALTER TABLE {} SET (autovacuum_enabled = false)").format(
+                    sql.Identifier(table)
+                )
+            )
+        await _threads_with_writes(conn, 3, 0)
+        await conn.execute(
+            "PREPARE read_page (text, text, bigint) AS "
+            + _numbered(
+                _sql.select_sql(
+                    "thread_id = %(thread_id)s AND checkpoint_ns = %(checkpoint_ns)s"
+                )
+            )
+        )
+        await conn.execute(
+            sql.SQL("SET plan_cache_mode = {}").format(sql.Literal(mode))
+        )
+        await conn.execute("EXECUTE read_page ('t', '', 1)")  # caches a generic plan
+        await conn.execute("DELETE FROM checkpoints; DELETE FROM checkpoint_writes")
+        await _threads_with_writes(conn, _CHAIN, _SMALL_THREADS)
+        cur = await conn.execute(
+            sql.SQL(
+                "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) EXECUTE read_page ('t', '', {})"
+            ).format(sql.Literal(limit))
+        )
+        row = await cur.fetchone()
+    assert row is not None
+    plan = row[0][0]["Plan"]
+    read = rows_read(plan, "checkpoint_writes") + _join_filter_removed(plan)
+
+    # each checkpoint's own writes and its parent's
+    assert read <= 2 * _WRITES * limit, f"{read} writes read for {limit} checkpoints"
 
 
 def _record_reads(

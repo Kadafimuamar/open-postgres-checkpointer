@@ -24,6 +24,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   could spend the whole budget first: on the #55 soak database it sampled 0 writes. A corpus
   without pending writes samples as before (#99).
 
+### Fixed
+
+- Every checkpoint read (`aget_tuple`, `alist`, `aget_latest_tuples`) reads a checkpoint's
+  pending writes and sends by primary-key probe again in a plan Postgres cached while the
+  tables held a few rows and were never analysed. Such a plan read them through the
+  `thread_id` index and filtered the whole thread's writes for each checkpoint. On a
+  300-checkpoint thread among 2,000 others, a 50-checkpoint page read 90,000 write rows
+  instead of 300, and a latest read 1,800 instead of 6. The rows returned are unchanged (#94).
+
 ## [1.2.2] - 2026-12-14
 
 ### Fixed
