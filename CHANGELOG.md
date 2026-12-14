@@ -6,6 +6,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `aget_tuple`'s latest-checkpoint read is no longer planned again on every call. Its page step
+  took the row limit as a parameter, so Postgres's generic plan guessed about 120 rows instead
+  of 1, cost it far above the per-call plan, and never adopted it; the limit is now a literal
+  `LIMIT 1`. On a quiet 16-CPU host after `VACUUM (ANALYZE)`, the statement's p50 fell from
+  0.72–0.91 ms to 0.26–0.41 ms and `aget_tuple`'s from 1.32–1.39 ms to 0.58–0.71 ms (#88).
+
 ## [1.2.1] - 2026-12-13
 
 ### Changed
