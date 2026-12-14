@@ -206,6 +206,8 @@ The test bounds each count at five times the thread's checkpoints.
 ## Left for #88 or later
 
 - `GET_LATEST_SQL`, `GET_LATEST_SKIP_SQL` and `alist`'s `before` page are #88's.
+- Fixed by #94: `_read_sql`'s pending-writes and pending-sends subplans read a thread's writes
+  through the `thread_id` index in a plan cached on tiny, never-analysed tables; they now probe the key.
 - `SELECT_BY_KEYS_SQL` and `ext.LATEST_TUPLES_SQL`: their custom plans cost about 256,000, so
   the first five executions on each connection compile JIT before the plan cache switches to the
   generic plan (cost about 25,700). The cost comes from `_read_sql`'s per-key value lookups,

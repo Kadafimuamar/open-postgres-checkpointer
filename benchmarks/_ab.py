@@ -6,21 +6,22 @@ fix, and copies each run's ledger directory (``<date>-<sha>-ab<n>``) into
 without pipeline mode, so the benchmark rule holds. Then it prints one table over every
 repetition of every run and writes it to the last run's ``_ab.md``.
 
-The table is read from ``four_arm.py.out``, not the cells: cells are gitignored, so the
-``.out`` is what a committed ledger keeps. ``--summarize DIR...`` tables runs already in the
-ledger; the first directory's commit is the base.
+The table is read from each run's output (its record's ``stdout_path``), not the cells:
+cells are gitignored, so the ``.out`` is what a committed ledger keeps. ``--summarize DIR...``
+tables runs already in the ledger, of ``four_arm.py`` or ``core_set.py``; the first
+directory's commit is the base.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,8 +32,6 @@ if TYPE_CHECKING:
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
-OUT = "four_arm.py.out"
-RECORD = "four_arm.py.json"
 TABLE = "_ab.md"
 
 #: One repetition's line: ``[<prefix> ]<workload> N=|K=<n> rep=<r> <arm>[:] <metrics>``.
@@ -45,28 +44,37 @@ _REP_LINE = re.compile(
 #: A line naming one repetition. Aggregates (``SUMMARY``, ``LAG``, ``CONC-MEDIAN``'s
 #: ``per rep=1.97, ...``) have none; one that ``_REP_LINE`` cannot read is an error.
 _HAS_REP = re.compile(r"(?<!\S)rep=\d+\s")
+#: ``core_set.py``'s line, one per arm and point of a run: ``<workload> <arm> steps=<n> <metrics>``.
+_STEPS_LINE = re.compile(
+    r"(?P<workload>\S+)\s+(?P<arm>\S+)\s+(?P<size>steps=\d+)\s+(?P<metrics>.*)"
+)
+#: A line naming one ``core_set.py`` point; one ``_STEPS_LINE`` cannot read is an error.
+_HAS_STEPS = re.compile(r"(?<!\S)steps=\d+(?!\S)")
 _NUM = r"-?[\d,]+(?:\.\d+)?"
 #: ``name=value[unit]`` or ``name p50/p95=a/b[unit]``; a quoted or non-numeric value
 #: (``toast='pglz'``, ``roundtrip=ok(...)``) does not match.
 _METRIC = re.compile(
-    rf"(?P<name>[A-Za-z_][\w/() ]*?)=\s*(?P<a>{_NUM})(?:/(?P<b>{_NUM}))?(?P<unit>[A-Za-z%]*)"
+    rf"(?P<name>[A-Za-z_][\w/() -]*?)=\s*(?P<a>{_NUM})(?:/(?P<b>{_NUM}))?(?P<unit>[A-Za-z%]*)"
 )
 
 Key = tuple[str, str, str]  # (where, arm, metric)
 
 
 def parse_reps(text: str) -> dict[Key, list[float]]:
-    """Every repetition's value of each (where, arm, metric) in a ``four_arm.py`` output."""
+    """Every repetition's value of each (where, arm, metric) in a ``four_arm.py`` or
+    ``core_set.py`` output."""
     values: dict[Key, list[float]] = {}
     for line in text.splitlines():
-        row = _REP_LINE.fullmatch(line)
+        row = _REP_LINE.fullmatch(line) or _STEPS_LINE.fullmatch(line)
         if not row:
-            if _HAS_REP.search(line):
+            if _HAS_REP.search(line) or _HAS_STEPS.search(line):
                 msg = f"a repetition line the A/B table cannot read: {line!r}"
                 raise ValueError(msg)
             continue
-        where = f"{row['prefix']}{row['workload']} {row['size']}"
+        where = f"{row.groupdict().get('prefix') or ''}{row['workload']} {row['size']}"
         arm = row["arm"].strip()
+        # One line is one repetition: a label it names twice would pool two values.
+        seen: set[str] = set()
         for m in _METRIC.finditer(row["metrics"]):
             name = m["name"].strip()
             pairs = [(name, m["a"])]
@@ -80,6 +88,10 @@ def parse_reps(text: str) -> dict[Key, list[float]]:
                 ]
             for metric, value in pairs:
                 label = f"{metric} ({m['unit']})" if m["unit"] else metric
+                if label in seen:
+                    msg = f"metric {label!r} named twice in {line!r}"
+                    raise ValueError(msg)
+                seen.add(label)
                 values.setdefault((where, arm, label), []).append(
                     float(value.replace(",", ""))
                 )
@@ -111,15 +123,22 @@ def _change(base: list[float], fix: list[float]) -> str:
     return _fmt(f - b, "+") + pct
 
 
+def _record(d: Path) -> dict[str, Any]:
+    """The one run record in ledger directory *d*."""
+    records = run_all.run_records(d)
+    if len(records) != 1:
+        msg = f"{d}: an A/B needs one run record per directory, got {len(records)}"
+        raise SystemExit(msg)
+    return records[0]
+
+
 def summarize(dirs: Sequence[Path]) -> str:
     """One Markdown table over every repetition of every run in *dirs*.
 
     The base is the first directory's commit; every directory must be a run of the base
     or of one other commit.
     """
-    records: list[dict[str, Any]] = [
-        json.loads((d / RECORD).read_text(encoding="utf-8")) for d in dirs
-    ]
+    records = [_record(d) for d in dirs]
     shas = list(dict.fromkeys(r["commit"]["sha"] for r in records))
     if len(shas) != 2:
         msg = f"an A/B needs runs of exactly two commits, got {len(shas)}: {shas}"
@@ -127,7 +146,9 @@ def summarize(dirs: Sequence[Path]) -> str:
     base, fix = shas
     by_sha: dict[str, dict[Key, list[float]]] = {base: {}, fix: {}}
     for d, r in zip(dirs, records, strict=True):
-        for key, xs in parse_reps((d / OUT).read_text(encoding="utf-8")).items():
+        for key, xs in parse_reps(
+            (d / r["stdout_path"]).read_text(encoding="utf-8")
+        ).items():
             by_sha[r["commit"]["sha"]].setdefault(key, []).extend(xs)
 
     lines = [
@@ -136,7 +157,11 @@ def summarize(dirs: Sequence[Path]) -> str:
         "Runs, in the order they ran, with provenance from each run record:",
         "",
     ]
-    for d, r in zip(dirs, records, strict=True):
+    ran = sorted(
+        zip(dirs, records, strict=True),
+        key=lambda run: datetime.fromisoformat(run[1]["ts"]),
+    )
+    for d, r in ran:
         lines.append(f"- `{d.name}`: {run_all.provenance(r)}")
     lines += [
         "",
