@@ -570,19 +570,23 @@ SELECT row_number() OVER (ORDER BY {ORDER}) AS n,
     -- (a float, say) need not equal Postgres's rendering
     (SELECT array_agg(array[v.key, v.value])
      FROM jsonb_each_text(p.checkpoint -> 'channel_versions') v) AS versions,
+    -- each writes subquery is in key order, which only the primary key returns presorted:
+    -- a key probe even in a plan cached while the tables were tiny and never analysed (#94)
     (SELECT array_agg(array[convert_to(w.task_id, 'UTF8'), convert_to(w.channel, 'UTF8'),
                             convert_to(w.type, 'UTF8'), w.blob,
                             convert_to(w.task_path, 'UTF8'), convert_to(w.idx::text, 'UTF8')])
-     FROM checkpoint_writes w
-     WHERE w.thread_id = p.thread_id AND w.checkpoint_ns = p.checkpoint_ns
-       AND w.checkpoint_id = p.checkpoint_id) AS pending_writes,
+     FROM (SELECT * FROM checkpoint_writes w
+           WHERE w.thread_id = p.thread_id AND w.checkpoint_ns = p.checkpoint_ns
+             AND w.checkpoint_id = p.checkpoint_id
+           ORDER BY w.task_id, w.idx) w) AS pending_writes,
     -- a checkpoint before format v4 kept its pending sends as its parent's writes
     (SELECT array_agg(array[convert_to(w.type, 'UTF8'), w.blob]
                       ORDER BY w.task_path, w.task_id, w.idx)
-     FROM checkpoint_writes w
-     WHERE (p.checkpoint ->> 'v')::int < 4
-       AND w.thread_id = p.thread_id AND w.checkpoint_ns = p.checkpoint_ns
-       AND w.checkpoint_id = p.parent_checkpoint_id AND w.channel = '{TASKS}') AS pending_sends,
+     FROM (SELECT * FROM checkpoint_writes w
+           WHERE (p.checkpoint ->> 'v')::int < 4
+             AND w.thread_id = p.thread_id AND w.checkpoint_ns = p.checkpoint_ns
+             AND w.checkpoint_id = p.parent_checkpoint_id AND w.channel = '{TASKS}'
+           ORDER BY w.task_id, w.idx) w) AS pending_sends,
     NULL::text AS channel, NULL::text AS version, NULL::text AS type, NULL::bytea AS blob,
     NULL::text AS base_version
 FROM page p
