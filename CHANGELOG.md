@@ -6,6 +6,19 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Unified `opc` CLI (`open_postgres_checkpointer.cli`, also runnable via
+  `python -m open_postgres_checkpointer`) with four subcommands:
+  - `opc setup [CONNINFO]` — applies upstream and OPC schema migrations idempotently with optional
+    `--prepare-threshold {N|none}` and `--json` output.
+  - `opc sweep [CONNINFO] --older-than DURATION` — deletes idle threads in bounded batches across
+    `asweep_expired` calls, accepting human durations (`30d`, `12h`, `45m`, `90s`, `1d12h`, `1w`,
+    or positive integer seconds) plus `--batch-size`, `--max-threads`, `--dry-run`,
+    `--prepare-threshold {N|none}`, and `--json`.
+  - `opc calibrate [...]` and `opc rehydrate [...]` — forward directly to `opc-calibrate` and
+    `opc-rehydrate` (keeping both existing entry points untouched) (#109).
+
 ## [1.3.0] - 2026-12-14
 
 ### Added
