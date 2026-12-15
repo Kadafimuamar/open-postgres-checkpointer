@@ -152,12 +152,14 @@ class CompactReport:
             + f"{_format_bytes(self.bytes_after)} ({savings})",
         ]
         if self.has_more:
-            hint = (
-                f"pass --after-thread {self.last_thread_id}"
-                if self.last_thread_id is not None
-                else "run again"
-            )
-            lines.append(f"More threads remain (has_more=true); {hint} to continue.")
+            if self.last_thread_id is not None:
+                lines.append(
+                    f"More threads remain (has_more=true); pass --after-thread {self.last_thread_id} to continue."
+                )
+            else:
+                lines.append(
+                    "More threads remain (has_more=true); raise --max-threads or pass the remaining thread IDs to continue."
+                )
         if not self.dry_run and (
             self.blobs_patched or self.blobs_compressed or self.writes_compressed
         ):
@@ -265,7 +267,7 @@ class _NoOpRollback(Exception):
     """Internal sentinel to roll back a seeded head row when a batch wrote nothing."""
 
 
-_LockStatus = Literal["locked", "seeded", "busy", "missing"]
+_LockStatus = Literal["locked", "locked_claimed", "seeded", "busy", "missing"]
 
 
 async def _check_patching_off(conn: AsyncConnection[Any]) -> None:
@@ -278,10 +280,11 @@ async def _check_patching_off(conn: AsyncConnection[Any]) -> None:
 
 async def _try_lock_existing(
     cur: psycopg.AsyncCursor[tuple[Any, ...]], params: Mapping[str, Any]
-) -> Literal["locked", "busy", "missing"]:
+) -> Literal["locked", "locked_claimed", "busy", "missing"]:
     await cur.execute(_sql.COMPACT_LOCK_HEAD_SQL, params)
-    if await cur.fetchone() is not None:
-        return "locked"
+    row = await cur.fetchone()
+    if row is not None:
+        return "locked_claimed" if bool(row[0]) else "locked"
     await cur.execute(_sql.COMPACT_HEAD_EXISTS_SQL, params)
     exists_row = await cur.fetchone()
     if exists_row is not None and bool(exists_row[0]):
@@ -379,6 +382,7 @@ def _plan_blob_batch(
     cur_channel: tuple[str, str] | None,
     cur_base_ver: str | None,
     pending_opc_base: tuple[str, int] | None,
+    allow_patches: bool = True,
 ) -> tuple[_BlobBatchPlan, tuple[str, str] | None, str | None, tuple[str, int] | None]:
     """Consume a memory-bounded prefix from ``meta_rows`` (mutating it in place)."""
     plain_rows: list[DictRow] = []
@@ -437,7 +441,7 @@ def _plan_blob_batch(
 
         # Plain row >= min_compress_bytes: check whether adding it fits `budget`.
         cost = stored_len
-        keep_full = bool(r["keep_full_copy"])
+        keep_full = (not allow_patches) or bool(r["keep_full_copy"])
         need_opc_ver: str | None = None
         if (
             not keep_full
@@ -489,6 +493,7 @@ def _encode_blob_batch(
     config: _patch.PatchConfig,
     cur_channel: tuple[str, str] | None,
     cur_base: _patch.Base | None,
+    allow_patches: bool = True,
 ) -> _BlobEncodeResult:
     """Encode one bounded batch of plain blobs off the event loop."""
     updates: list[_BlobUpdate] = []
@@ -534,7 +539,9 @@ def _encode_blob_batch(
         # Keep the latest version of each channel and any existing patch base as a full
         # copy (compressed if compressible) so neither a warm saver's BaseCache nor an
         # existing opc_blob_patch row can ever end up referencing a patch (1-hop invariant).
-        effective_base = None if r["keep_full_copy"] else cur_base
+        effective_base = (
+            None if (not allow_patches or r["keep_full_copy"]) else cur_base
+        )
         enc = _patch.encode(typ, raw, effective_base, ver, config=config)
 
         if enc.base_version is not None:
@@ -843,6 +850,7 @@ async def _compact_blob_step(
     budget: int,
     config: _patch.PatchConfig,
     dry_run: bool,
+    allow_patches: bool = True,
     batch: _Counts,
 ) -> tuple[bool, int]:
     """Process one memory-bounded blob batch; return ``(modified, remaining_budget)``."""
@@ -865,6 +873,7 @@ async def _compact_blob_step(
         cur_channel=state.plan_channel,
         cur_base_ver=state.plan_base_ver,
         pending_opc_base=state.pending_opc_base,
+        allow_patches=allow_patches,
     )
     if plan.next_cursor is not None:
         state.after = plan.next_cursor
@@ -892,12 +901,14 @@ async def _compact_blob_step(
             config=config,
             cur_channel=state.enc_channel,
             cur_base=state.enc_base,
+            allow_patches=allow_patches,
         )
         del fetched
         state.enc_channel = enc_res.last_channel
         state.enc_base = enc_res.last_base
-        if state.enc_base is not None:
-            state.plan_channel = state.enc_channel
+        # Only sync plan_base_ver when the planner did not advance past enc_channel
+        # into a new channel (preserving any pending opc:zstd:* base for that channel).
+        if state.enc_base is not None and state.plan_channel == state.enc_channel:
             state.plan_base_ver = state.enc_base.version
         batch.blobs_unchanged += enc_res.unchanged
         batch.bytes_before += enc_res.unchanged_bytes
@@ -1037,6 +1048,7 @@ async def _compact_thread(
                                 budget=remaining,
                                 config=config,
                                 dry_run=dry_run,
+                                allow_patches=lock_status != "locked_claimed",
                                 batch=batch,
                             )
                             batch_modified = batch_modified or mod
@@ -1107,14 +1119,9 @@ async def _fetch_candidate_threads(
         params["after_thread"] = after_thread
     async with conn.cursor(row_factory=tuple_row) as cur:
         await cur.execute(
-            _sql.COMPACT_CANDIDATE_BLOB_THREADS_SQL.format(after=after_sql), params
+            _sql.COMPACT_CANDIDATE_THREADS_SQL.format(after=after_sql), params
         )
-        blob_tids = [str(r[0]) for r in await cur.fetchall()]
-        await cur.execute(
-            _sql.COMPACT_CANDIDATE_WRITE_THREADS_SQL.format(after=after_sql), params
-        )
-        write_tids = [str(r[0]) for r in await cur.fetchall()]
-    return sorted(set(blob_tids) | set(write_tids))[:limit]
+        return [str(r[0]) for r in await cur.fetchall()]
 
 
 async def compact(
@@ -1212,6 +1219,8 @@ async def compact(
                 has_more = len(unique_ids) > max_threads
                 unique_ids = unique_ids[:max_threads]
             await run_threads(unique_ids)
+            # after_thread is only valid for candidate-scan runs, not explicit thread_ids.
+            last_thread_id = None
         elif max_threads is not None:
             candidates = await _fetch_candidate_threads(
                 conn,

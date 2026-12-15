@@ -287,11 +287,12 @@ opc-compact --thread-id t1 --thread-id t2 --min-compress-bytes 512 --json
 ```
 
 `opc-compact` locks each thread's `opc_thread_head` row with `FOR UPDATE SKIP LOCKED` (skipping
-active threads without waiting), refuses if `opc_patching_off` is set, leaves internal `__*`
-channels and already-compacted `opc:` rows untouched, keeps each channel's latest version,
-forked-head checkpoint versions, and any existing patch base as a full copy (and bumps
-`opc_thread_head.seq` when writing patches so pre-compaction root time-travel reads fence safely
-instead of creating 2-hop chains), and writes rows that remain 100% reversible by
+threads whose head row is locked by another transaction without waiting), refuses if
+`opc_patching_off` is set, leaves internal `__*` channels and already-compacted `opc:` rows
+untouched, keeps each channel's latest version, forked-head checkpoint versions, and any existing
+patch base as a full copy (and bumps `opc_thread_head.seq` when writing patches—preserving live
+post-`aput` claims while fencing pre-compaction time-travel reads and unclaimed pre-compaction
+`aput_writes` safely with `ThreadConflictError`), and writes rows that remain 100% reversible by
 [`rehydrate`](rollback.md). Avoid running unfenced warm-cache writes (tokenless `aput` or direct
 subgraph time-travel) against historical checkpoints concurrently with compaction. In-place
 updates create dead tuples; run `VACUUM` (or `pg_repack`) on `checkpoint_blobs` and

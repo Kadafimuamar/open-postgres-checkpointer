@@ -805,25 +805,104 @@ async def test_compact_after_thread_cursor_advances_past_incompressible_threads(
 
 
 async def test_compact_candidate_thread_queries_use_index_scans(fresh_db: str) -> None:
-    """CC-5: loose-index-scan candidate queries walk primary-key indexes instead of
-    building a full-table HashAggregate over all remaining rows."""
+    """CC-5 / AG-1: the combined loose-index-scan candidate query walks primary-key
+    indexes instead of scanning whole tables and orders in PostgreSQL's collation."""
     async with AsyncPostgresSaver.from_conn_string(fresh_db) as upstream:
         await upstream.setup()
-        for i in range(5):
-            await _seed_upstream_steps(upstream, f"t-{i:02d}", 3, with_writes=True)
+        for tid in ("a", "B", "c", "D"):
+            await _seed_upstream_steps(upstream, tid, 3, with_writes=True)
     async with AsyncOpenPostgresCheckpointer.from_conn_string(fresh_db) as ours:
         await ours.setup()
 
     async with await AsyncConnection.connect(fresh_db, autocommit=True) as conn:
         await conn.execute("SET enable_seqscan = off")
-        for query in (
-            _sql.COMPACT_CANDIDATE_BLOB_THREADS_SQL,
-            _sql.COMPACT_CANDIDATE_WRITE_THREADS_SQL,
-        ):
-            cur = await conn.execute(
-                "EXPLAIN (FORMAT TEXT) " + query.format(after="TRUE"),
-                {"min_compress_bytes": 256, "limit": 50},
-            )
-            plan_text = "\n".join(str(r[0]) for r in await cur.fetchall())
-            assert "Index" in plan_text
-            assert "HashAggregate" not in plan_text
+        cur = await conn.execute(
+            "EXPLAIN (FORMAT TEXT) "
+            + _sql.COMPACT_CANDIDATE_THREADS_SQL.format(after="TRUE"),
+            {"min_compress_bytes": 256, "limit": 50},
+        )
+        plan_text = "\n".join(str(r[0]) for r in await cur.fetchall())
+        assert "Index" in plan_text
+        assert "Seq Scan" not in plan_text
+
+    # AG-1: mixed-case thread IDs under en_US.utf8 collation must paginate cleanly via
+    # after_thread without skipping or double-counting any thread.
+    cursor: str | None = None
+    visited: list[str | None] = []
+    while True:
+        rep = await compact(fresh_db, max_threads=1, after_thread=cursor, dry_run=True)
+        visited.append(rep.last_thread_id)
+        if not rep.has_more:
+            break
+        cursor = rep.last_thread_id
+        assert len(visited) < 10
+
+    assert len(visited) == 4
+    assert set(visited) == {"a", "B", "c", "D"}
+
+    # CC-3: explicit thread_ids truncated by max_threads leaves last_thread_id=None.
+    trunc = await compact(fresh_db, thread_ids=["a", "B"], max_threads=1, dry_run=True)
+    assert trunc.has_more is True
+    assert trunc.last_thread_id is None
+    assert "--after-thread" not in trunc.format_text()
+
+
+async def test_compact_preserves_positive_post_aput_claim_and_handles_negative_write_claim(
+    fresh_db: str,
+) -> None:
+    """CC-1 & CC-2:
+    1. A live run holding a positive post-aput claim keeps its claim across compaction's
+       seq bump so its next root aput_writes stays admitted.
+    2. A thread holding a negative pre-aput write claim (e.g. parked at an interrupt) is
+       compacted as full copies only without bumping seq or miscounting as skipped_locked.
+    """
+    async with AsyncPostgresSaver.from_conn_string(fresh_db) as upstream:
+        await upstream.setup()
+        await _seed_upstream_steps(upstream, "t-pos", 6, with_writes=False)
+        await _seed_upstream_steps(upstream, "t-neg", 6, with_writes=False)
+
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(fresh_db) as ours:
+        await ours.setup()
+
+        # 1. Positive post-aput claim on t-pos.
+        pos_read = await ours.aget_tuple(config("t-pos"))
+        assert pos_read is not None
+        pos_after_put = await put_step(ours, pos_read.config, 7, step_value(7))
+
+        rep_pos = await compact(fresh_db, thread_ids=["t-pos"])
+        assert rep_pos.blobs_patched >= 1
+
+        # Next root aput_writes of the same run must still be admitted (no ThreadConflictError).
+        await ours.aput_writes(
+            pos_after_put, [("m", step_value(8))], task_id="task-after-compact"
+        )
+
+        # 2. Negative pre-aput write claim on t-neg (parked at an interrupt after resume).
+        neg_read = await ours.aget_tuple(config("t-neg"))
+        assert neg_read is not None
+        await ours.aput_writes(
+            neg_read.config, [("__resume__", "go")], task_id="task-resume"
+        )
+        ((seq_before, claim_before),) = await fetch(
+            fresh_db,
+            "SELECT seq, claim_seq FROM opc_thread_head WHERE thread_id = 't-neg'",
+        )
+        assert claim_before == -seq_before
+
+        rep_neg = await compact(fresh_db, thread_ids=["t-neg"])
+        assert rep_neg.threads_skipped_locked == 0
+        assert rep_neg.threads_compacted == 1
+        assert rep_neg.blobs_compressed >= 6
+        assert rep_neg.blobs_patched == 0
+
+        # Head row's seq and negative claim_seq are untouched; the parked run can still
+        # write more pending writes and commit its aput.
+        ((seq_after, claim_after),) = await fetch(
+            fresh_db,
+            "SELECT seq, claim_seq FROM opc_thread_head WHERE thread_id = 't-neg'",
+        )
+        assert (seq_after, claim_after) == (seq_before, claim_before)
+        await ours.aput_writes(
+            neg_read.config, [("__interrupt__", "pause")], task_id="task-int"
+        )
+        await put_step(ours, neg_read.config, 7, step_value(7))

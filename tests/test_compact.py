@@ -80,6 +80,14 @@ def test_compact_report_is_frozen_serializable_and_formats_text() -> None:
     dry_text = compact_module.CompactReport(dry_run=True).format_text()
     assert "dry run" in dry_text.lower()
 
+    # CC-3: has_more without a candidate-scan cursor (e.g. truncated --thread-id) must not
+    # suggest --after-thread.
+    no_cursor_text = compact_module.CompactReport(
+        has_more=True, last_thread_id=None
+    ).format_text()
+    assert "--after-thread" not in no_cursor_text
+    assert "has_more=true" in no_cursor_text
+
 
 async def test_compact_refuses_invalid_arguments_before_connecting() -> None:
     """Every validation error raises before opening a database connection."""
@@ -472,9 +480,11 @@ async def test_compact_thread_counts_compacted_when_later_batch_is_busy(
         budget: int,
         config: Any,
         dry_run: bool,
+        allow_patches: bool = True,
         batch: compact_module._Counts,
     ) -> tuple[bool, int]:
         nonlocal blob_calls
+        assert allow_patches is True
         blob_calls += 1
         batch.blobs_compressed += 1
         state.done = False
@@ -527,8 +537,10 @@ async def test_compact_thread_restores_write_state_on_deferred_fk_violation(
         budget: int,
         config: Any,
         dry_run: bool,
+        allow_patches: bool = True,
         batch: compact_module._Counts,
     ) -> tuple[bool, int]:
+        assert allow_patches is True
         state.done = True
         batch.blobs_compressed += 1
         return True, budget
@@ -567,3 +579,99 @@ async def test_compact_thread_restores_write_state_on_deferred_fk_violation(
     assert counts.threads_compacted == 1
     assert counts.blobs_compressed == 1
     assert counts.writes_compressed == 2
+
+
+async def test_compact_blob_step_preserves_next_channel_pending_opc_base_across_batch_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AG-2: when batch 1 encodes channel 'a' and the planner advances into channel 'b'
+    to record an existing opc:zstd:* base before stopping on budget, _compact_blob_step
+    must not overwrite state.plan_channel back to 'a' and drop channel 'b's pending base."""
+    cfg = _patch.DEFAULT_PATCH_CONFIG
+    a1_raw = b"\n".join(
+        f"chan-a-entry-{i:04d}-val-{(i * 3571) % 100000:05d}".encode()
+        for i in range(120)
+    )
+    b1_raw = b"\n".join(
+        f"chan-b-entry-{i:04d}-val-{(i * 4999) % 100000:05d}".encode()
+        for i in range(120)
+    )
+    b1_enc = _patch.encode("msgpack", b1_raw, None, "01", config=cfg)
+    assert b1_enc.typ.startswith(_patch.FULL_PREFIX)
+    b2_raw = b1_raw + b"\nchan-b-delta-2"
+
+    state = compact_module._BlobState(
+        meta=[
+            {
+                "checkpoint_ns": "",
+                "channel": "a",
+                "version": "01",
+                "type": "msgpack",
+                "stored_len": len(a1_raw),
+                "head": None,
+                "keep_full_copy": False,
+            },
+            {
+                "checkpoint_ns": "",
+                "channel": "b",
+                "version": "01",
+                "type": b1_enc.typ,
+                "stored_len": len(b1_enc.blob),
+                "head": b1_enc.blob[:18],
+                "keep_full_copy": False,
+            },
+            {
+                "checkpoint_ns": "",
+                "channel": "b",
+                "version": "02",
+                "type": "msgpack",
+                "stored_len": len(b2_raw),
+                "head": None,
+                "keep_full_copy": False,
+            },
+        ],
+        scan_exhausted=True,
+    )
+
+    store = {
+        ("", "a", "01"): ("msgpack", a1_raw),
+        ("", "b", "01"): (b1_enc.typ, b1_enc.blob),
+        ("", "b", "02"): ("msgpack", b2_raw),
+    }
+
+    async def fake_fetch(
+        _conn: Any, _tid: str, keys: Any
+    ) -> dict[tuple[str, str, str], tuple[str, bytes]]:
+        return {k: store[k] for k in keys if k in store}
+
+    monkeypatch.setattr(compact_module, "_fetch_blobs", fake_fetch)
+
+    # Budget fits a/01 + b/01 metadata, but NOT a/01 + b/02 + decoded b/01.
+    budget = len(a1_raw) + 100
+    batch1 = compact_module._Counts()
+    await compact_module._compact_blob_step(
+        None,  # type: ignore[arg-type]
+        "t-boundary",
+        state,
+        budget=budget,
+        config=cfg,
+        dry_run=True,
+        batch=batch1,
+    )
+    assert state.plan_channel == ("", "b")
+    assert state.pending_opc_base == ("01", len(b1_raw))
+    assert not state.done
+
+    batch2 = compact_module._Counts()
+    await compact_module._compact_blob_step(
+        None,  # type: ignore[arg-type]
+        "t-boundary",
+        state,
+        budget=10_000_000,
+        config=cfg,
+        dry_run=True,
+        batch=batch2,
+    )
+    assert state.done
+    assert batch2.blobs_patched == 1
+    assert batch2.blobs_compressed == 0

@@ -1281,12 +1281,13 @@ COMPACT_PATCHING_OFF_SQL: LiteralString = (
     "SELECT EXISTS (SELECT 1 FROM opc_patching_off)"
 )
 
-# Candidate threads holding at least one plain, non-internal blob large enough to attempt
-# compression, walked via a loose index scan on checkpoint_blobs_pkey so paging never
-# scans or hash-aggregates the remainder of the table. `{after}` is TRUE on the first
-# page, else `COMPACT_CANDIDATE_THREADS_AFTER`.
-COMPACT_CANDIDATE_BLOB_THREADS_SQL: LiteralString = """
-WITH RECURSIVE t(thread_id) AS (
+# Candidate threads holding at least one plain, non-internal blob or pending write large
+# enough to attempt compression, walked via loose index scans on checkpoint_blobs_pkey and
+# checkpoint_writes_pkey and merged inside PostgreSQL so ordering and deduplication follow
+# the database's own collation (e.g. en_US.utf8) in one round trip. `{after}` is TRUE on
+# the first page, else `COMPACT_CANDIDATE_THREADS_AFTER`.
+COMPACT_CANDIDATE_THREADS_SQL: LiteralString = """
+WITH RECURSIVE blob_t(thread_id) AS (
     (
         SELECT thread_id
         FROM checkpoint_blobs
@@ -1301,11 +1302,11 @@ WITH RECURSIVE t(thread_id) AS (
     )
     UNION ALL
     SELECT n.thread_id
-    FROM t
+    FROM blob_t
     CROSS JOIN LATERAL (
         SELECT b.thread_id
         FROM checkpoint_blobs b
-        WHERE b.thread_id > t.thread_id
+        WHERE b.thread_id > blob_t.thread_id
           AND b.type <> 'empty'
           AND b.type NOT LIKE 'opc:%%'
           AND b.blob IS NOT NULL
@@ -1314,14 +1315,8 @@ WITH RECURSIVE t(thread_id) AS (
         ORDER BY b.thread_id ASC
         LIMIT 1
     ) n
-)
-SELECT thread_id FROM t LIMIT %(limit)s
-"""
-
-# Candidate threads holding at least one plain, non-internal pending write large enough to
-# attempt compression, walked via a loose index scan on checkpoint_writes_pkey.
-COMPACT_CANDIDATE_WRITE_THREADS_SQL: LiteralString = """
-WITH RECURSIVE t(thread_id) AS (
+),
+write_t(thread_id) AS (
     (
         SELECT thread_id
         FROM checkpoint_writes
@@ -1336,11 +1331,11 @@ WITH RECURSIVE t(thread_id) AS (
     )
     UNION ALL
     SELECT n.thread_id
-    FROM t
+    FROM write_t
     CROSS JOIN LATERAL (
         SELECT w.thread_id
         FROM checkpoint_writes w
-        WHERE w.thread_id > t.thread_id
+        WHERE w.thread_id > write_t.thread_id
           AND w.type IS NOT NULL
           AND w.type NOT LIKE 'opc:%%'
           AND w.blob IS NOT NULL
@@ -1350,16 +1345,25 @@ WITH RECURSIVE t(thread_id) AS (
         LIMIT 1
     ) n
 )
-SELECT thread_id FROM t LIMIT %(limit)s
+SELECT thread_id
+FROM (
+    (SELECT thread_id FROM blob_t LIMIT %(limit)s)
+    UNION
+    (SELECT thread_id FROM write_t LIMIT %(limit)s)
+) t
+ORDER BY thread_id ASC
+LIMIT %(limit)s
 """
 COMPACT_CANDIDATE_THREADS_AFTER: LiteralString = "thread_id > %(after_thread)s"
 
-# Lock an existing thread head row without waiting so busy threads (including those with
-# an active pre-aput write claim, `claim_seq < 0 AND abs(claim_seq) = seq`) are skipped cleanly.
+# Lock an existing thread head row without waiting so busy threads are skipped cleanly.
+# Returns whether the head holds an active pre-aput negative write claim (`claim_seq < 0
+# AND abs(claim_seq) = seq`); for such threads compaction compresses full copies only
+# (never writing patches or bumping seq) so parked-at-interrupt runs are undisturbed.
 COMPACT_LOCK_HEAD_SQL: LiteralString = """
-SELECT 1 FROM opc_thread_head
+SELECT (claim_seq IS NOT NULL AND claim_seq < 0 AND abs(claim_seq) = seq) AS has_write_claim
+FROM opc_thread_head
 WHERE thread_id = %(thread_id)s
-  AND (claim_seq IS NULL OR claim_seq >= 0 OR abs(claim_seq) <> seq)
 FOR UPDATE SKIP LOCKED
 """
 
@@ -1517,11 +1521,15 @@ patches AS (
     ON CONFLICT (thread_id, checkpoint_ns, channel, version) DO NOTHING
     RETURNING 1
 ),
+next_seq AS MATERIALIZED (
+    SELECT nextval('opc_head_seq') AS v
+    WHERE EXISTS (SELECT 1 FROM patches)
+),
 bumped AS (
     UPDATE opc_thread_head
-    SET seq = nextval('opc_head_seq'),
-        claim_id = NULL,
-        claim_seq = NULL
+    SET seq = (SELECT v FROM next_seq),
+        claim_id = CASE WHEN claim_seq > 0 AND claim_seq = seq THEN claim_id ELSE NULL END,
+        claim_seq = CASE WHEN claim_seq > 0 AND claim_seq = seq THEN (SELECT v FROM next_seq) ELSE NULL END
     WHERE thread_id = %(thread_id)s
       AND EXISTS (SELECT 1 FROM patches)
 )
