@@ -1367,6 +1367,14 @@ WHERE thread_id = %(thread_id)s
 FOR UPDATE SKIP LOCKED
 """
 
+# Read-only check of an active negative write claim used in dry_run so dry-run encoding
+# decisions match real compaction without taking a row lock.
+COMPACT_DRY_RUN_CLAIM_SQL: LiteralString = """
+SELECT (claim_seq IS NOT NULL AND claim_seq < 0 AND abs(claim_seq) = seq) AS has_write_claim
+FROM opc_thread_head
+WHERE thread_id = %(thread_id)s
+"""
+
 # Distinguish a locked head row from an upstream-only thread that has no head row yet.
 COMPACT_HEAD_EXISTS_SQL: LiteralString = (
     "SELECT EXISTS (SELECT 1 FROM opc_thread_head WHERE thread_id = %(thread_id)s)"

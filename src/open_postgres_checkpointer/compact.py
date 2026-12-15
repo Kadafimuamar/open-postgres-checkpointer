@@ -1030,6 +1030,14 @@ async def _compact_thread(
                         lock_status: _LockStatus = "locked"
                         if dry_run:
                             await conn.execute("SET TRANSACTION READ ONLY")
+                            async with conn.cursor(row_factory=tuple_row) as cur:
+                                await cur.execute(
+                                    _sql.COMPACT_DRY_RUN_CLAIM_SQL,
+                                    {"thread_id": thread_id},
+                                )
+                                claim_row = await cur.fetchone()
+                                if claim_row is not None and bool(claim_row[0]):
+                                    lock_status = "locked_claimed"
                         else:
                             lock_status = await _lock_thread(conn, thread_id)
                             if lock_status == "busy":

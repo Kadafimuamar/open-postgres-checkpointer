@@ -868,13 +868,35 @@ async def test_compact_preserves_positive_post_aput_claim_and_handles_negative_w
         pos_read = await ours.aget_tuple(config("t-pos"))
         assert pos_read is not None
         pos_after_put = await put_step(ours, pos_read.config, 7, step_value(7))
+        ((pos_claim_id_before, pos_seq_before),) = await fetch(
+            fresh_db,
+            "SELECT claim_id, seq FROM opc_thread_head WHERE thread_id = 't-pos'",
+        )
+        assert pos_claim_id_before is not None
 
         rep_pos = await compact(fresh_db, thread_ids=["t-pos"])
         assert rep_pos.blobs_patched >= 1
 
-        # Next root aput_writes of the same run must still be admitted (no ThreadConflictError).
+        # Positive claim_id is preserved and claim_seq advances with seq.
+        ((pos_claim_id_after, pos_claim_seq_after, pos_seq_after),) = await fetch(
+            fresh_db,
+            "SELECT claim_id, claim_seq, seq FROM opc_thread_head WHERE thread_id = 't-pos'",
+        )
+        assert pos_claim_id_after == pos_claim_id_before
+        assert pos_seq_after > pos_seq_before
+        assert pos_claim_seq_after == pos_seq_after
+
+        # Next fenced root aput_writes (carrying the run's HEAD_TOKEN_KEY, as LangGraph
+        # does) must still be admitted (no ThreadConflictError).
+        fenced_after_put: RunnableConfig = {
+            **pos_read.config,
+            "configurable": {
+                **pos_read.config.get("configurable", {}),
+                **pos_after_put.get("configurable", {}),
+            },
+        }
         await ours.aput_writes(
-            pos_after_put, [("m", step_value(8))], task_id="task-after-compact"
+            fenced_after_put, [("m", step_value(8))], task_id="task-after-compact"
         )
 
         # 2. Negative pre-aput write claim on t-neg (parked at an interrupt after resume).
@@ -889,10 +911,15 @@ async def test_compact_preserves_positive_post_aput_claim_and_handles_negative_w
         )
         assert claim_before == -seq_before
 
+        # Dry run must match the real run (full copies only, 0 patches) on a claimed thread.
+        dry_neg = await compact(fresh_db, thread_ids=["t-neg"], dry_run=True)
+        assert dry_neg.blobs_compressed >= 6
+        assert dry_neg.blobs_patched == 0
+
         rep_neg = await compact(fresh_db, thread_ids=["t-neg"])
         assert rep_neg.threads_skipped_locked == 0
         assert rep_neg.threads_compacted == 1
-        assert rep_neg.blobs_compressed >= 6
+        assert rep_neg.blobs_compressed == dry_neg.blobs_compressed
         assert rep_neg.blobs_patched == 0
 
         # Head row's seq and negative claim_seq are untouched; the parked run can still
