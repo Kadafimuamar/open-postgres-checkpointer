@@ -14,6 +14,8 @@ from open_postgres_checkpointer import (
     CheckpointerError,
     MigrationError,
     PatchConfig,
+    ThreadConflictError,
+    _sql,
     alist_threads,
 )
 from open_postgres_checkpointer.compact import compact
@@ -435,15 +437,17 @@ async def test_compact_seeds_missing_head_row_without_breaking_fence_or_listing(
         assert report.threads_compacted == 1
         assert report.blobs_patched > 0
 
-        # Head row was seeded with seq = 0 and head_id = latest root checkpoint.
+        # Head row was seeded with head_id = latest root checkpoint and seq bumped because
+        # historical blobs were patched (fencing stale time-travel reads while keeping
+        # forward reads at head_id admitted).
         ((head_id, seq),) = await fetch(
             fresh_db,
             "SELECT head_id, seq FROM opc_thread_head WHERE thread_id = 't-late'",
         )
         assert head_id == "c06"
-        assert seq == 0
+        assert seq > 0
 
-        # The pre-compact reader's fence token (seq=0) is still admitted by aput.
+        # The pre-compact forward reader at head_id is still admitted by aput.
         await put_step(ours, before_read.config, 7, step_value(7))
         after_read = await ours.aget_tuple(config("t-late"))
         assert after_read is not None
@@ -614,3 +618,212 @@ async def test_compact_aborts_if_opc_patching_off_set_mid_run(
     assert await fetch(
         fresh_db, "SELECT count(*) FROM checkpoint_blobs WHERE type LIKE 'opc:%%'"
     ) == [(0,)]
+
+
+async def test_compact_fences_warm_time_travel_reader_and_keeps_forked_head_full_copy(
+    fresh_db: str,
+) -> None:
+    """CC-1: (1) a warm saver that read an older checkpoint before compaction is fenced
+    with ThreadConflictError instead of writing a 2-hop patch chain; re-reading and
+    resuming succeeds cleanly. (2) A forked head whose version sorts below an abandoned
+    branch stays a full copy (never converted into a patch)."""
+    async with AsyncPostgresSaver.from_conn_string(fresh_db) as upstream:
+        await upstream.setup()
+        await _seed_upstream_steps(upstream, "t-tt", 7, with_writes=False)
+
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(fresh_db) as ours:
+        await ours.setup()
+        # 1. Warm saver reads older checkpoint c03 (priming BaseCache with version "03").
+        old_read = await ours.aget_tuple(config("t-tt", "c03"))
+        assert old_read is not None
+
+        # Run compact: patches "03" and bumps opc_thread_head.seq.
+        report = await compact(fresh_db)
+        assert report.blobs_patched >= 4
+
+        # Resuming from the pre-compaction c03 read must be fenced, never creating a 2-hop chain.
+        with pytest.raises(ThreadConflictError):
+            await put_step(ours, old_read.config, 8, step_value(8))
+
+        # Re-reading c03 now primes BaseCache with c03's full-copy base ("01"), so resuming succeeds.
+        fresh_old = await ours.aget_tuple(config("t-tt", "c03"))
+        assert fresh_old is not None
+        await put_step(ours, fresh_old.config, 8, step_value(8))
+        resumed = await ours.aget_tuple(config("t-tt", "c08"))
+        assert resumed is not None
+        assert resumed.checkpoint["channel_values"]["m"] == step_value(8)
+
+    # 2. Forked head test: abandoned branch has version "07", while head_id points to "c09"
+    #    whose channel_versions["m"] is "04" (sorts below "07").
+    async with AsyncPostgresSaver.from_conn_string(fresh_db) as upstream:
+        await _seed_upstream_steps(upstream, "t-fork", 7, with_writes=False)
+        # Write checkpoint c09 (lexicographically latest) referencing plain version "04".
+        c04 = await upstream.aget_tuple(config("t-fork", "c04"))
+        assert c04 is not None
+        fork_cp = dict(c04.checkpoint)
+        fork_cp["id"] = "c09"
+        await upstream.aput(
+            config("t-fork", "c04"),
+            cast("Any", fork_cp),
+            {"source": "fork", "step": 4, "parents": {}},
+            {},
+        )
+    await execute(
+        fresh_db,
+        """INSERT INTO opc_thread_head (thread_id, head_id, seq)
+           VALUES ('t-fork', 'c09', 0)
+           ON CONFLICT (thread_id) DO UPDATE SET head_id = 'c09', seq = 0""",
+    )
+
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(fresh_db) as ours:
+        # Warm saver reads latest (c09 -> version "04"), priming BaseCache with "04".
+        head_read = await ours.aget_tuple(config("t-fork"))
+        assert head_read is not None
+        assert head_read.checkpoint["id"] == "c09"
+
+        rep = await compact(fresh_db, thread_ids=["t-fork"])
+        assert rep.blobs_patched >= 1
+
+        # Version "04" (forked head's channel version) MUST stay a full copy, not a patch.
+        ((v04_type,),) = await fetch(
+            fresh_db,
+            "SELECT type FROM checkpoint_blobs WHERE thread_id = 't-fork' AND channel = 'm' AND version = '04'",
+        )
+        assert v04_type.startswith("opc:zstd:")
+        assert not v04_type.startswith("opc:zstd-patch:")
+
+        # Warm saver's forward put from c09 writes a valid 1-hop patch against "04".
+        await put_step(ours, head_read.config, 10, step_value(10))
+        after = await ours.aget_tuple(config("t-fork", "c10"))
+        assert after is not None
+        assert after.checkpoint["channel_values"]["m"] == step_value(10)
+
+
+async def test_compact_update_guard_never_patches_row_that_became_base_between_batches(
+    fresh_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CC-2 / AG-1: if a live patch referencing a plain row commits between batches (or
+    just before COMPACT_UPDATE_BLOBS_SQL executes), that row is never converted into a patch."""
+    from open_postgres_checkpointer import compact as compact_module
+
+    async with AsyncPostgresSaver.from_conn_string(fresh_db) as upstream:
+        await upstream.setup()
+        await _seed_upstream_steps(upstream, "t-race", 6, with_writes=False)
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(fresh_db) as ours:
+        await ours.setup()
+
+    real_apply = compact_module._apply_blob_updates
+    injected = False
+
+    async def inject_live_patch_base(
+        conn: Any, thread_id: str, updates: Any
+    ) -> tuple[int, int, int, int]:
+        nonlocal injected
+        # Before applying updates that would patch version "03", inject a live patch
+        # referencing "03" as its base_version on a separate connection.
+        if not injected and any(
+            u.version == "03" and u.base_version is not None for u in updates
+        ):
+            injected = True
+            await execute(
+                fresh_db,
+                """INSERT INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob)
+                   VALUES ('t-race', '', 'm', '99', 'opc:zstd-patch:msgpack', %s)""",
+                (b"placeholder",),
+            )
+            await execute(
+                fresh_db,
+                """INSERT INTO opc_blob_patch (thread_id, checkpoint_ns, channel, version, base_version)
+                   VALUES ('t-race', '', 'm', '99', '03')""",
+            )
+        return await real_apply(conn, thread_id, updates)
+
+    monkeypatch.setattr(compact_module, "_apply_blob_updates", inject_live_patch_base)
+
+    await compact(fresh_db, thread_ids=["t-race"], batch_bytes=1024)
+    assert injected
+
+    # Version "03" must NOT have been converted into a patch (no 2-hop chain).
+    ((v03_type,),) = await fetch(
+        fresh_db,
+        "SELECT type FROM checkpoint_blobs WHERE thread_id = 't-race' AND channel = 'm' AND version = '03'",
+    )
+    assert not v03_type.startswith("opc:zstd-patch:")
+    assert await fetch(
+        fresh_db,
+        "SELECT count(*) FROM opc_blob_patch WHERE thread_id = 't-race' AND version = '03'",
+    ) == [(0,)]
+
+
+async def test_compact_after_thread_cursor_advances_past_incompressible_threads(
+    fresh_db: str,
+) -> None:
+    """CC-3: passing after_thread=report.last_thread_id lets bounded max_threads loops
+    advance past incompressible threads and terminate cleanly."""
+    import random
+
+    rng = random.Random(42)
+    # Random high-entropy bytes cannot be compressed by zstd, so thread "t-00" remains a
+    # candidate row in checkpoint_blobs after compaction.
+    incompressible = rng.randbytes(4096)
+
+    async with AsyncPostgresSaver.from_conn_string(fresh_db) as upstream:
+        await upstream.setup()
+        await upstream.aput(
+            config("t-00"),
+            {
+                "v": 4,
+                "id": "c01",
+                "ts": "2026-01-01T00:00:00+00:00",
+                "channel_values": {"m": incompressible},
+                "channel_versions": {"m": "01"},
+                "versions_seen": {},
+                "updated_channels": ["m"],
+            },
+            {"source": "loop", "step": 1, "parents": {}},
+            {"m": "01"},
+        )
+        await _seed_upstream_steps(upstream, "t-01", 4, with_writes=False)
+        await _seed_upstream_steps(upstream, "t-02", 4, with_writes=False)
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(fresh_db) as ours:
+        await ours.setup()
+
+    cursor: str | None = None
+    seen_last: list[str | None] = []
+    total_compacted = 0
+    while True:
+        rep = await compact(fresh_db, max_threads=1, after_thread=cursor)
+        seen_last.append(rep.last_thread_id)
+        total_compacted += rep.threads_compacted
+        if not rep.has_more:
+            break
+        cursor = rep.last_thread_id
+        assert len(seen_last) < 10
+
+    assert seen_last == ["t-00", "t-01", "t-02"]
+    assert total_compacted == 2
+
+
+async def test_compact_candidate_thread_queries_use_index_scans(fresh_db: str) -> None:
+    """CC-5: loose-index-scan candidate queries walk primary-key indexes instead of
+    building a full-table HashAggregate over all remaining rows."""
+    async with AsyncPostgresSaver.from_conn_string(fresh_db) as upstream:
+        await upstream.setup()
+        for i in range(5):
+            await _seed_upstream_steps(upstream, f"t-{i:02d}", 3, with_writes=True)
+    async with AsyncOpenPostgresCheckpointer.from_conn_string(fresh_db) as ours:
+        await ours.setup()
+
+    async with await AsyncConnection.connect(fresh_db, autocommit=True) as conn:
+        await conn.execute("SET enable_seqscan = off")
+        for query in (
+            _sql.COMPACT_CANDIDATE_BLOB_THREADS_SQL,
+            _sql.COMPACT_CANDIDATE_WRITE_THREADS_SQL,
+        ):
+            cur = await conn.execute(
+                "EXPLAIN (FORMAT TEXT) " + query.format(after="TRUE"),
+                {"min_compress_bytes": 256, "limit": 50},
+            )
+            plan_text = "\n".join(str(r[0]) for r in await cur.fetchall())
+            assert "Index" in plan_text
+            assert "HashAggregate" not in plan_text

@@ -109,6 +109,8 @@ class CompactReport:
     """Total payload bytes of inspected plain blobs and writes after compaction."""
     has_more: bool = False
     """Whether additional candidate threads remain beyond ``max_threads``."""
+    last_thread_id: str | None = None
+    """Last thread ID processed in this run; pass as ``after_thread`` to resume cleanly."""
     dry_run: bool = False
     """Whether this run executed read-only without modifying the database."""
 
@@ -150,7 +152,12 @@ class CompactReport:
             + f"{_format_bytes(self.bytes_after)} ({savings})",
         ]
         if self.has_more:
-            lines.append("More threads remain (has_more=true); run again to continue.")
+            hint = (
+                f"pass --after-thread {self.last_thread_id}"
+                if self.last_thread_id is not None
+                else "run again"
+            )
+            lines.append(f"More threads remain (has_more=true); {hint} to continue.")
         if not self.dry_run and (
             self.blobs_patched or self.blobs_compressed or self.writes_compressed
         ):
@@ -185,8 +192,15 @@ class _Counts:
         self.bytes_before += batch.bytes_before
         self.bytes_after += batch.bytes_after
 
-    def to_report(self, *, has_more: bool, dry_run: bool) -> CompactReport:
-        return CompactReport(**asdict(self), has_more=has_more, dry_run=dry_run)
+    def to_report(
+        self, *, has_more: bool, last_thread_id: str | None, dry_run: bool
+    ) -> CompactReport:
+        return CompactReport(
+            **asdict(self),
+            has_more=has_more,
+            last_thread_id=last_thread_id,
+            dry_run=dry_run,
+        )
 
 
 class _BlobUpdate(NamedTuple):
@@ -216,8 +230,8 @@ class _BlobBatchPlan(NamedTuple):
 
     plain_rows: list[DictRow]
     """Plain blobs to fetch and encode (all >= min_compress_bytes)."""
-    needed_bases: dict[tuple[str, str], str]
-    """Existing ``opc:zstd:*`` full-copy base version per ``(ns, ch)`` to fetch & decode."""
+    needed_bases: dict[tuple[str, str, str], str]
+    """Existing ``opc:zstd:*`` full-copy base version keyed by transitioning plain row ``(ns, ch, ver)``."""
     skipped_small: int
     """Plain blobs below ``min_compress_bytes`` counted without fetching payload bytes."""
     skipped_small_bytes: int
@@ -368,7 +382,8 @@ def _plan_blob_batch(
 ) -> tuple[_BlobBatchPlan, tuple[str, str] | None, str | None, tuple[str, int] | None]:
     """Consume a memory-bounded prefix from ``meta_rows`` (mutating it in place)."""
     plain_rows: list[DictRow] = []
-    needed_bases: dict[tuple[str, str], str] = {}
+    needed_bases: dict[tuple[str, str, str], str] = {}
+    fetched_opc_bases: set[tuple[str, str, str]] = set()
     skipped_small = 0
     skipped_small_bytes = 0
     held_bytes = 0
@@ -428,11 +443,11 @@ def _plan_blob_batch(
             not keep_full
             and new_pending_opc is not None
             and stored_len >= config.min_patch_bytes
-            and chan_key not in needed_bases
             and new_cur_base_ver != new_pending_opc[0]
         ):
             need_opc_ver = new_pending_opc[0]
-            cost += new_pending_opc[1]
+            if (ns, ch, need_opc_ver) not in fetched_opc_bases:
+                cost += new_pending_opc[1]
 
         if plain_rows and held_bytes + cost > budget:
             break
@@ -441,7 +456,8 @@ def _plan_blob_batch(
             new_cur_base_ver = None
             new_pending_opc = None
         elif need_opc_ver is not None:
-            needed_bases[chan_key] = need_opc_ver
+            needed_bases[(ns, ch, ver)] = need_opc_ver
+            fetched_opc_bases.add((ns, ch, need_opc_ver))
             new_cur_base_ver = need_opc_ver
             new_pending_opc = None
 
@@ -468,7 +484,7 @@ def _encode_blob_batch(
     thread_id: str,
     plain_rows: Sequence[DictRow],
     fetched: Mapping[tuple[str, str, str], tuple[str, bytes]],
-    needed_bases: Mapping[tuple[str, str], str],
+    needed_bases: Mapping[tuple[str, str, str], str],
     *,
     config: _patch.PatchConfig,
     cur_channel: tuple[str, str] | None,
@@ -489,8 +505,9 @@ def _encode_blob_batch(
             cur_channel = chan_key
             cur_base = None
 
-        # Lazily decode an existing opc:zstd:* base fetched for this channel.
-        opc_base_ver = needed_bases.get(chan_key)
+        # Lazily decode an existing opc:zstd:* base only for the exact plain row that
+        # transitions from it (never overwriting a newer full copy or applying to earlier rows).
+        opc_base_ver = needed_bases.get((ns, ch, ver))
         if opc_base_ver is not None and (
             cur_base is None or cur_base.version != opc_base_ver
         ):
@@ -808,6 +825,15 @@ class _WriteState:
     scan_exhausted: bool = False
     done: bool = False
 
+    def snapshot(self) -> _WriteState:
+        return replace(self, meta=list(self.meta))
+
+    def restore(self, snap: _WriteState) -> None:
+        self.after = snap.after
+        self.meta = list(snap.meta)
+        self.scan_exhausted = snap.scan_exhausted
+        self.done = snap.done
+
 
 async def _compact_blob_step(
     conn: AsyncConnection[Any],
@@ -854,7 +880,7 @@ async def _compact_blob_step(
             for r in plan.plain_rows
         ]
         fetch_keys.extend(
-            (ns, ch, base_ver) for (ns, ch), base_ver in plan.needed_bases.items()
+            (ns, ch, base_ver) for (ns, ch, _), base_ver in plan.needed_bases.items()
         )
         fetched = await _fetch_blobs(conn, thread_id, list(dict.fromkeys(fetch_keys)))
         enc_res = await asyncio.to_thread(
@@ -977,76 +1003,92 @@ async def _compact_thread(
     blobs = _BlobState()
     writes = _WriteState()
 
-    while not (blobs.done and writes.done):
-        # Snapshot blob state before the transaction in case a concurrent prune triggers
-        # ForeignKeyViolation and we need to retry this batch with a fresh full copy.
-        blob_snap = blobs.snapshot()
-        fk_retried = False
+    try:
+        while not (blobs.done and writes.done):
+            # Snapshot blob and write state before the transaction in case a concurrent
+            # prune triggers deferred ForeignKeyViolation at commit and rolls back both.
+            blob_snap = blobs.snapshot()
+            write_snap = writes.snapshot()
+            fk_retried = False
 
-        while True:
-            batch = _Counts()
-            batch_modified = False
-            try:
-                async with conn.transaction():
-                    lock_status: _LockStatus = "locked"
-                    if dry_run:
-                        await conn.execute("SET TRANSACTION READ ONLY")
-                    else:
-                        lock_status = await _lock_thread(conn, thread_id)
-                        if lock_status == "busy":
-                            if not thread_modified:
-                                counts.threads_skipped_locked += 1
-                            return
-                        if lock_status == "missing":
-                            return
+            while True:
+                batch = _Counts()
+                batch_modified = False
+                try:
+                    async with conn.transaction():
+                        lock_status: _LockStatus = "locked"
+                        if dry_run:
+                            await conn.execute("SET TRANSACTION READ ONLY")
+                        else:
+                            lock_status = await _lock_thread(conn, thread_id)
+                            if lock_status == "busy":
+                                if not thread_modified:
+                                    counts.threads_skipped_locked += 1
+                                return
+                            if lock_status == "missing":
+                                return
 
-                    remaining = batch_bytes
-                    if not blobs.done:
-                        mod, remaining = await _compact_blob_step(
-                            conn,
-                            thread_id,
-                            blobs,
-                            budget=remaining,
-                            config=config,
-                            dry_run=dry_run,
-                            batch=batch,
-                        )
-                        batch_modified = batch_modified or mod
+                        remaining = batch_bytes
+                        if not blobs.done:
+                            mod, remaining = await _compact_blob_step(
+                                conn,
+                                thread_id,
+                                blobs,
+                                budget=remaining,
+                                config=config,
+                                dry_run=dry_run,
+                                batch=batch,
+                            )
+                            batch_modified = batch_modified or mod
 
-                    # If blobs are finished and budget remains, compact writes in the
-                    # same transaction (keeps normal threads to 1 transaction total).
-                    if blobs.done and not writes.done and remaining > 0:
-                        mod = await _compact_write_step(
-                            conn,
-                            thread_id,
-                            writes,
-                            budget=remaining,
-                            config=config,
-                            dry_run=dry_run,
-                            batch=batch,
-                        )
-                        batch_modified = batch_modified or mod
+                        # If blobs are finished and budget remains, compact writes in the
+                        # same transaction (keeps normal threads to 1 transaction total).
+                        if blobs.done and not writes.done and remaining > 0:
+                            mod = await _compact_write_step(
+                                conn,
+                                thread_id,
+                                writes,
+                                budget=remaining,
+                                config=config,
+                                dry_run=dry_run,
+                                batch=batch,
+                            )
+                            batch_modified = batch_modified or mod
 
-                    # Avoid persisting a newly seeded head row if this batch changed nothing.
-                    if not dry_run and lock_status == "seeded" and not batch_modified:
-                        raise _NoOpRollback
-                break
-            except _NoOpRollback:
-                break
-            except ForeignKeyViolation:
-                # A concurrent aprune/adelete_for_runs removed a full-copy base we held
-                # across batches; drop the stale base and retry this batch once as full copies.
-                if fk_retried or dry_run:
-                    raise
-                fk_retried = True
-                blobs.restore_without_base(blob_snap)
+                        # Avoid persisting a newly seeded head row if this batch changed nothing.
+                        if (
+                            not dry_run
+                            and lock_status == "seeded"
+                            and not batch_modified
+                        ):
+                            raise _NoOpRollback
+                    break
+                except _NoOpRollback:
+                    break
+                except ForeignKeyViolation:
+                    # A concurrent aprune/adelete_for_runs removed a full-copy base we held
+                    # across batches; drop the stale base and retry this batch once as full copies.
+                    if fk_retried or dry_run:
+                        raise
+                    fk_retried = True
+                    blobs.restore_without_base(blob_snap)
+                    writes.restore(write_snap)
 
-        counts.add_batch(batch)
-        if batch_modified:
-            thread_modified = True
-
-    if thread_modified:
-        counts.threads_compacted += 1
+            counts.add_batch(batch)
+            if batch_modified:
+                thread_modified = True
+            # Never reuse keep_full_copy / metadata across separate write transactions:
+            # a live saver may commit a new patch base between batches.
+            if not dry_run:
+                if blobs.meta:
+                    blobs.meta.clear()
+                    blobs.scan_exhausted = False
+                if writes.meta:
+                    writes.meta.clear()
+                    writes.scan_exhausted = False
+    finally:
+        if thread_modified:
+            counts.threads_compacted += 1
 
 
 async def _fetch_candidate_threads(
@@ -1065,9 +1107,14 @@ async def _fetch_candidate_threads(
         params["after_thread"] = after_thread
     async with conn.cursor(row_factory=tuple_row) as cur:
         await cur.execute(
-            _sql.COMPACT_CANDIDATE_THREADS_SQL.format(after=after_sql), params
+            _sql.COMPACT_CANDIDATE_BLOB_THREADS_SQL.format(after=after_sql), params
         )
-        return [str(r[0]) for r in await cur.fetchall()]
+        blob_tids = [str(r[0]) for r in await cur.fetchall()]
+        await cur.execute(
+            _sql.COMPACT_CANDIDATE_WRITE_THREADS_SQL.format(after=after_sql), params
+        )
+        write_tids = [str(r[0]) for r in await cur.fetchall()]
+    return sorted(set(blob_tids) | set(write_tids))[:limit]
 
 
 async def compact(
@@ -1076,6 +1123,7 @@ async def compact(
     patch_config: _patch.PatchConfig | None = None,
     batch_bytes: int = DEFAULT_BATCH_BYTES,
     max_threads: int | None = None,
+    after_thread: str | None = None,
     thread_ids: Sequence[str] | None = None,
     dry_run: bool = False,
     conn_kwargs: Mapping[str, Any] | None = None,
@@ -1096,6 +1144,10 @@ async def compact(
         max_threads: Optional cap on candidate threads scanned in this call; when more
             candidate threads exist, ``report.has_more`` is ``True``. ``None`` (default)
             pages through all candidate threads.
+        after_thread: Optional exclusive keyset cursor (pass the prior call's
+            ``report.last_thread_id``) so bounded ``max_threads`` loops advance past
+            locked or incompressible threads instead of re-scanning them. Cannot be
+            combined with ``thread_ids``.
         thread_ids: Optional explicit sequence of thread IDs to compact instead of scanning
             all candidate threads.
         dry_run: When ``True``, compute the exact encoding decisions and report expected
@@ -1106,11 +1158,12 @@ async def compact(
 
     Returns:
         A [`CompactReport`][open_postgres_checkpointer.compact.CompactReport] summarizing
-        threads, blobs, pending writes, and payload bytes.
+        threads, blobs, pending writes, payload bytes, and resume cursor.
 
     Raises:
         TypeError: ``thread_ids`` is a single string instead of a sequence.
-        ValueError: ``batch_bytes`` or ``max_threads`` is less than 1.
+        ValueError: ``batch_bytes`` or ``max_threads`` is less than 1, or ``after_thread``
+            is combined with ``thread_ids``.
         PoolConfigError: ``conn_kwargs`` sets ``autocommit=False``.
         MigrationError: ``setup()`` has not brought the schema to this saver's heads.
         CheckpointerError: ``opc_patching_off`` is set (database has been or is being
@@ -1119,6 +1172,9 @@ async def compact(
     if isinstance(thread_ids, str):
         msg = "thread_ids must be a sequence of thread IDs, not a str"
         raise TypeError(msg)
+    if after_thread is not None and thread_ids is not None:
+        msg = "after_thread cannot be combined with thread_ids"
+        raise ValueError(msg)
     if type(batch_bytes) is not int or batch_bytes < 1:
         msg = f"batch_bytes must be at least 1; got {batch_bytes!r}"
         raise ValueError(msg)
@@ -1130,6 +1186,7 @@ async def compact(
     merged_conn_kwargs = _connection.merge_conn_kwargs(conn_string, conn_kwargs or {})
     counts = _Counts()
     has_more = False
+    last_thread_id: str | None = None
 
     async with await AsyncConnection.connect(conn_string, **merged_conn_kwargs) as conn:
         await check_head(conn)
@@ -1137,6 +1194,7 @@ async def compact(
             await _check_patching_off(conn)
 
         async def run_threads(tids: Sequence[str]) -> None:
+            nonlocal last_thread_id
             for tid in tids:
                 await _compact_thread(
                     conn,
@@ -1146,6 +1204,7 @@ async def compact(
                     dry_run=dry_run,
                     counts=counts,
                 )
+                last_thread_id = tid
 
         if thread_ids is not None:
             unique_ids = list(dict.fromkeys(str(t) for t in thread_ids))
@@ -1157,18 +1216,18 @@ async def compact(
             candidates = await _fetch_candidate_threads(
                 conn,
                 min_compress_bytes=cfg.min_compress_bytes,
-                after_thread=None,
+                after_thread=after_thread,
                 limit=max_threads + 1,
             )
             has_more = len(candidates) > max_threads
             await run_threads(candidates[:max_threads])
         else:
-            after_thread: str | None = None
+            cursor: str | None = after_thread
             while True:
                 page = await _fetch_candidate_threads(
                     conn,
                     min_compress_bytes=cfg.min_compress_bytes,
-                    after_thread=after_thread,
+                    after_thread=cursor,
                     limit=_THREAD_PAGE_SIZE,
                 )
                 if not page:
@@ -1176,9 +1235,11 @@ async def compact(
                 await run_threads(page)
                 if len(page) < _THREAD_PAGE_SIZE:
                     break
-                after_thread = page[-1]
+                cursor = page[-1]
 
-    return counts.to_report(has_more=has_more, dry_run=dry_run)
+    return counts.to_report(
+        has_more=has_more, last_thread_id=last_thread_id, dry_run=dry_run
+    )
 
 
 def compact_sync(
@@ -1187,6 +1248,7 @@ def compact_sync(
     patch_config: _patch.PatchConfig | None = None,
     batch_bytes: int = DEFAULT_BATCH_BYTES,
     max_threads: int | None = None,
+    after_thread: str | None = None,
     thread_ids: Sequence[str] | None = None,
     dry_run: bool = False,
     conn_kwargs: Mapping[str, Any] | None = None,
@@ -1214,6 +1276,7 @@ def compact_sync(
                 patch_config=patch_config,
                 batch_bytes=batch_bytes,
                 max_threads=max_threads,
+                after_thread=after_thread,
                 thread_ids=thread_ids,
                 dry_run=dry_run,
                 conn_kwargs=conn_kwargs,
@@ -1262,6 +1325,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="maximum candidate threads to scan in this run (default: all)",
     )
     parser.add_argument(
+        "--after-thread",
+        default=None,
+        metavar="ID",
+        help="resume candidate scan strictly after this thread_id (pass prior last_thread_id)",
+    )
+    parser.add_argument(
         "--thread-id",
         action="append",
         dest="thread_ids",
@@ -1296,6 +1365,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("--batch-bytes must be at least 1")
     if args.max_threads is not None and args.max_threads < 1:
         parser.error("--max-threads must be at least 1")
+    if args.after_thread is not None and args.thread_ids is not None:
+        parser.error("--after-thread cannot be combined with --thread-id")
 
     overrides: dict[str, Any] = {
         k: v
@@ -1319,6 +1390,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             patch_config=patch_config,
             batch_bytes=args.batch_bytes,
             max_threads=args.max_threads,
+            after_thread=args.after_thread,
             thread_ids=args.thread_ids,
             dry_run=args.dry_run,
         )

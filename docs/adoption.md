@@ -288,21 +288,27 @@ opc-compact --thread-id t1 --thread-id t2 --min-compress-bytes 512 --json
 
 `opc-compact` locks each thread's `opc_thread_head` row with `FOR UPDATE SKIP LOCKED` (skipping
 active threads without waiting), refuses if `opc_patching_off` is set, leaves internal `__*`
-channels and already-compacted `opc:` rows untouched, keeps each channel's latest version and any
-existing patch base as a full copy so live savers stay 1-hop valid, and writes rows that remain
-100% reversible by [`rehydrate`](rollback.md). In-place updates create dead tuples; run `VACUUM`
-(or `pg_repack`) on `checkpoint_blobs` and `checkpoint_writes` afterward to reclaim OS disk space.
+channels and already-compacted `opc:` rows untouched, keeps each channel's latest version,
+forked-head checkpoint versions, and any existing patch base as a full copy (and bumps
+`opc_thread_head.seq` when writing patches so pre-compaction root time-travel reads fence safely
+instead of creating 2-hop chains), and writes rows that remain 100% reversible by
+[`rehydrate`](rollback.md). Avoid running unfenced warm-cache writes (tokenless `aput` or direct
+subgraph time-travel) against historical checkpoints concurrently with compaction. In-place
+updates create dead tuples; run `VACUUM` (or `pg_repack`) on `checkpoint_blobs` and
+`checkpoint_writes` afterward to reclaim OS disk space.
 
 From Python ([API reference](api-reference.md#open_postgres_checkpointer.compact)):
 
 ```python
 from open_postgres_checkpointer.compact import compact
 
+after_thread = None
 while True:
-    report = await compact(DB_URI, max_threads=100)
+    report = await compact(DB_URI, max_threads=100, after_thread=after_thread)
     print(report.format_text())
     if not report.has_more:
         break
+    after_thread = report.last_thread_id
 ```
 
 ## Known limits
