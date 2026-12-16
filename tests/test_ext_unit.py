@@ -130,6 +130,15 @@ def test_thread_export_bytes_round_trip_and_validation() -> None:
     with pytest.raises(ValueError, match="invalid ThreadExport bundle"):
         ThreadExport.from_bytes(b"not-gzip")
 
+    # Truncated gzip raises EOFError and a non-bytes argument raises
+    # TypeError inside gzip.decompress; both must surface as the
+    # documented ValueError.
+    with pytest.raises(ValueError, match="invalid ThreadExport bundle"):
+        ThreadExport.from_bytes(raw[:10])
+
+    with pytest.raises(ValueError, match="invalid ThreadExport bundle"):
+        ThreadExport.from_bytes(cast("bytes", "not bytes"))
+
     import gzip
     import json
 
