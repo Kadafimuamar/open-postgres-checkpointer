@@ -180,7 +180,7 @@ class ThreadExport:
         try:
             raw = gzip.decompress(data)
             parsed = json.loads(raw.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError) as e:
+        except (EOFError, TypeError, OSError, UnicodeDecodeError, ValueError) as e:
             msg = f"invalid ThreadExport bundle: {e}"
             raise ValueError(msg) from e
         obj = _require_dict(parsed, "root")
